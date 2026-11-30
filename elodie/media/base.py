@@ -356,6 +356,9 @@ def get_all_subclasses(cls=None):
 
     this_class_subclasses = this_class.__subclasses__()
     for child_class in this_class_subclasses:
+        if getattr(child_class, 'not_a_file_type', False):
+            # i.e. the sidecar of the Immich plugin, which no file is of
+            continue
         subclasses.update(get_all_subclasses(child_class))
 
     return subclasses

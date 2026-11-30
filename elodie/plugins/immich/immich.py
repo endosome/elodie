@@ -30,6 +30,7 @@ from elodie.localstorage import Db
 from elodie.plugins.immich import inbox
 from elodie.plugins.immich import manifest as manifest_module
 from elodie.plugins.immich import regions
+from elodie.plugins.immich import sidecar_media
 from elodie.media.base import Base
 from elodie.media.photo import Photo
 from elodie.media.video import Video
@@ -409,6 +410,12 @@ class Immich(PluginBase):
         of albums) in .immich-manifest.json in the library and to apply them
         when the plugin creates a person or an album, 'no' by default. Needs
         the permissions person.read and album.update.
+    unwritable_sidecars:
+        yes to keep the albums, favorite, people, tags and archived mark of
+        files ExifTool cannot write (MKV, WebM, AVI, MPG, MPEG, MTS) in
+        <file>.xmp, 'no' by default. The sidecar becomes the plugin's own,
+        Immich cannot write to it afterwards: edits made in Immich for such
+        a file are not kept.
     sidecar_inbox:
         yes to take the edits Immich writes to <file>.xmp (description,
         position, date, tags) into the files, 'no' by default. Immich needs to
@@ -471,6 +478,8 @@ class Immich(PluginBase):
         self.sync_archive = self._flag(config.get('sync_archive'))
         self.sync_faces = self._flag(config.get('sync_faces'))
         self.sync_manifest = self._flag(config.get('sync_manifest'))
+        self.unwritable_sidecars = self._flag(
+            config.get('unwritable_sidecars'))
         self.sync_keywords = self._flag(config.get('sync_keywords'))
         self.sidecar_owner = config.get('sidecar_owner')
         self.move_on = str(config.get('move_on', 'albums')).lower()
@@ -1382,7 +1391,7 @@ class Sync(object):
                 self.log('Skipping {}, not a supported file'.format(path))
                 self.counts['skipped'] += 1
                 return
-            file_state = self.read_file_state(media)
+            file_state = self.read_file_state(self.state_media(path, media))
 
         if restoring and media is not None and not isinstance(media, Video):
             self.restore_faces(asset, media, immich_state)
@@ -1477,6 +1486,18 @@ class Sync(object):
             if is_album_name_storable(album['albumName']):
                 names.add(album['albumName'])
         return sorted(names)
+
+    def uses_sidecar(self, path):
+        """Whether the state of a file is kept in its sidecar: ExifTool cannot
+        write the format."""
+        return (self.plugin.unwritable_sidecars and
+                sidecar_media.is_unwritable(path))
+
+    def state_media(self, path, media):
+        """The media object the state of a file is read from."""
+        if self.uses_sidecar(path):
+            return sidecar_media.open_for_reading(path)
+        return media
 
     def read_file_state(self, media):
         metadata = media.get_metadata() or {}
@@ -1651,6 +1672,9 @@ class Sync(object):
 
         self.log('Writing {} to {}'.format(
             ', '.join('{} {}'.format(n, merged[n]) for n in changed), path))
+        if self.uses_sidecar(path):
+            return self.write_sidecar_state(path, merged, changed,
+                                            'albums' in changed)
         # The video of a Live Photo, which Immich hides and shows with its
         #  photo, gets the same albums and favorite and stays next to the
         #  photo. It is looked for before the photo changes. gh-474
@@ -1671,6 +1695,28 @@ class Sync(object):
             return path
         return self.organize(path, video)
 
+    def write_sidecar_state(self, path, merged, changed, albums_changed):
+        """Write the state into the sidecar of a file ExifTool cannot write
+        and organize the file like write_file_state() does.
+
+        :returns: str path of the file afterwards, None on errors or False
+            if it could not be stored
+        """
+        try:
+            target = sidecar_media.open_for_writing(path)
+        except OSError as e:
+            self.plugin.display('Could not write the sidecar of {}: {}'.format(
+                path, e))
+            return None
+        self.write_state_of_media(target, merged, changed, with_faces=False)
+        if self.read_file_state(
+                sidecar_media.open_for_reading(path)) != merged:
+            return False
+        self.counts['files_changed'] += 1
+        if not albums_changed or self.plugin.move_on == 'never':
+            return path
+        return self.organize(path, None)
+
     def organize(self, path, video=None):
         """Move a file to the folder its metadata gives it, with the video of
         its Live Photo.
@@ -1681,6 +1727,11 @@ class Sync(object):
         #  Elodie reports it as a failure when the file is there already.
         filesystem = self.plugin.filesystem
         media = Base.get_class_by_file(path, self.subclasses)
+        if self.uses_sidecar(path):
+            # The album is in the sidecar, not in the file the destination
+            #  is computed from
+            media.set_metadata(album=sidecar_media.open_for_reading(
+                path).get_album())
         metadata = media.get_metadata()
         destination = filesystem.get_destination_path(
             path, self.plugin.elodie_library_path, metadata)
@@ -1695,6 +1746,11 @@ class Sync(object):
         if new_path != path:
             self.counts['files_moved'] += 1
             self.log('Moved {} to {}'.format(path, new_path))
+            if (self.uses_sidecar(path) and
+                    os.path.isfile(sidecar_media.sidecar_of(new_path)) and
+                    os.path.lexists(sidecar_media.sidecar_of(path))):
+                # Elodie copied the sidecar along, the old one is left
+                os.remove(sidecar_media.sidecar_of(path))
             if video:
                 self.move_video(video, new_path)
             directory = os.path.dirname(path)

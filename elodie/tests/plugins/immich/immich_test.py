@@ -1957,3 +1957,69 @@ def test_the_sidecar_is_put_back_also_when_the_purged_asset_is_gone_from_immich(
     run_batch(immich)
 
     assert open(sidecar, 'rb').read() == content
+
+
+# Files ExifTool cannot write keep their state in the sidecar
+def sidecar_albums(path):
+    from elodie.plugins.immich import sidecar_media
+    media = sidecar_media.open_for_reading(path)
+    return get_album_names(media.get_album()), media.get_rating()
+
+
+def test_the_state_of_a_webm_is_kept_in_its_sidecar_and_survives_a_rebuild(library, immich):
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    run_batch(immich)
+    configure(unwritable_sidecars='yes')
+    immich.add_album('Trip', ['clip.webm'])
+    immich.asset_for('clip.webm')['isFavorite'] = True
+
+    with mock.patch.object(Immich, 'display') as display:
+        run_batch(immich)
+    assert not [c for c in display.call_args_list if 'cannot be stored' in c[0][0]]
+    # The file moved to the folder of its album, with its sidecar
+    moved = find_file(library, 'clip.webm')
+    assert 'Trip' in moved and moved != path
+    assert sidecar_albums(moved) == (['Trip'], 5)
+    assert not os.path.exists(path + '.xmp')
+
+    # The next runs have nothing to do, also after a scan (the file is a new asset)
+    immich.scan()
+    run_batch(immich)
+    assert run_batch(immich) == (True, 0)
+
+    # A new Immich: albums and favorite come back from the sidecar
+    rebuilt = FakeImmich(library)
+    rebuilt.ids = itertools.count(1000)
+    rebuilt.scan()
+    run_batch(rebuilt)
+    assert rebuilt.albums_of('clip.webm') == ['Trip']
+    assert rebuilt.asset_for('clip.webm')['isFavorite'] is True
+
+
+def test_a_sidecar_of_immich_keeps_its_edits_when_the_plugin_takes_it_over(library, immich):
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    run_batch(immich)
+    configure(unwritable_sidecars='yes')
+    make_sidecar(path, Description='An edit of Immich')
+    immich.add_album('Trip', ['clip.webm'])
+
+    # The sidecar belongs to another user: the plugin replaces it with a copy of its own
+    with mock.patch('elodie.plugins.immich.sidecar_media.os.getuid', return_value=os.getuid() + 1):
+        run_batch(immich)
+
+    moved = find_file(library, 'clip.webm')
+    sidecar = moved + '.xmp'
+    assert 'An edit of Immich' in open(sidecar, errors='replace').read()
+    assert sidecar_albums(moved)[0] == ['Trip']
+    assert not os.path.exists(sidecar + '.elodie-copy')
+
+
+def test_formats_exiftool_cannot_write_are_not_touched_unless_switched_on(library, immich):
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    run_batch(immich)
+    immich.add_album('Trip', ['clip.webm'])
+    run_batch(immich)
+    assert not os.path.exists(path + '.xmp') and find_file(library, 'clip.webm') == path

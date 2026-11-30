@@ -44,6 +44,13 @@ class SidecarMedia(Photo):
             return {}
         return super(SidecarMedia, self).get_exiftool_attributes()
 
+    def get_date_taken(self):
+        # A file without a sidecar has an empty state; the date of a file
+        #  comes from the file itself, never from here
+        if not os.path.exists(self.source):
+            return None
+        return super(SidecarMedia, self).get_date_taken()
+
 
 def open_for_writing(path):
     """The sidecar media object of a file, its sidecar made the plugin's own

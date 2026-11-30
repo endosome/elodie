@@ -2000,6 +2000,22 @@ def test_the_state_of_a_webm_is_kept_in_its_sidecar_and_survives_a_rebuild(libra
     assert rebuilt.asset_for('clip.webm')['isFavorite'] is True
 
 
+def test_a_webm_without_a_sidecar_is_synced_when_switched_on_from_the_start(library, immich):
+    # Seen in a rehearsal on mill: the state of a new asset was read from a
+    #  sidecar which did not exist yet, and the sync of the file failed
+    configure(unwritable_sidecars='yes')
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    with mock.patch.object(Immich, 'display') as display:
+        run_batch(immich)
+    assert not [c for c in display.call_args_list if 'Could not sync' in c[0][0]]
+    assert not os.path.exists(path + '.xmp')
+
+    immich.add_album('Trip', ['clip.webm'])
+    run_batch(immich)
+    assert sidecar_albums(find_file(library, 'clip.webm')) == (['Trip'], None)
+
+
 def test_a_sidecar_of_immich_keeps_its_edits_when_the_plugin_takes_it_over(library, immich):
     path = create_file(library, 'clip.webm', 'video.webm')
     immich.scan()

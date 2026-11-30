@@ -53,13 +53,14 @@ class FakeImmich(object):
         self.skip_in_album_search = set()
         self.skip_in_search = set()
         self.persons = {}  # lower case name -> person ID
+        self.person_attributes = {}  # name -> birthDate, isHidden, ...
 
     def scan(self):
         own = [a for a in self.assets.values() if a['ownerId'] == 'me']
         found = set()
         for dirname, dirnames, filenames in os.walk(self.library):
             for filename in filenames:
-                if filename.endswith(('.xmp', '.elodie-inbox')):
+                if filename.endswith(('.xmp', '.elodie-inbox')) or filename.startswith('.'):
                     # Sidecars are no assets
                     continue
                 relative = os.path.relpath(os.path.join(dirname, filename), self.library)
@@ -119,7 +120,9 @@ class FakeImmich(object):
     def get_albums(self, owned=False, asset_id=None):
         self.requests.append('get_albums')
         return [{'id': album_id, 'albumName': a['albumName'], 'createdAt': a['createdAt'],
-                 'assetCount': len(a['assetIds'])} for album_id, a in self.albums.items()
+                 'assetCount': len(a['assetIds']), 'description': a.get('description', ''),
+                 'order': a.get('order', 'desc'), 'albumThumbnailAssetId': a.get('cover')}
+                for album_id, a in self.albums.items()
                 if (not owned or a['owner'] == 'me') and
                 (asset_id is None or asset_id in a['assetIds'])]
 
@@ -162,10 +165,25 @@ class FakeImmich(object):
         self.requests.append(('find_person', name))
         return self.persons.get(name.lower())
 
-    def create_person(self, name):
-        self.requests.append(('create_person', name))
+    def create_person(self, name, attributes=None):
+        self.requests.append(('create_person', name, attributes))
         self.persons[name.lower()] = 'person-' + name.lower().replace(' ', '-')
+        self.person_attributes[name] = {k: v for k, v in (attributes or {}).items() if v is not None}
         return self.persons[name.lower()]
+
+    def paths_cover(self, album):
+        return self.assets[album['cover']]['originalPath']
+
+    def get_people(self):
+        self.requests.append('get_people')
+        return [dict(name=n, **a) for n, a in sorted(self.person_attributes.items())]
+
+    def update_album(self, album_id, **fields):
+        self.requests.append(('update_album', album_id, fields))
+        album = self.albums[album_id]
+        album['description'] = fields.get('description', album.get('description', ''))
+        album['order'] = fields.get('order', album.get('order', 'desc'))
+        album['cover'] = fields.get('albumThumbnailAssetId', album.get('cover'))
 
     def create_face(self, asset_id, person_id, box):
         self.requests.append(('create_face', asset_id, person_id, box))
@@ -1807,3 +1825,66 @@ def test_faces_are_only_restored_once_immich_had_time_to_detect_them(library, im
     run_batch(immich)
     assert [r for r in immich.requests if r[0] == 'create_face']
     assert 'faces_pending' not in Immich().load_state()[new['id']]
+
+
+# The manifest
+def manifest_file(library):
+    return os.path.join(library, '.immich-manifest.json')
+
+
+def test_the_manifest_keeps_what_belongs_to_no_file_and_brings_it_back_on_a_rebuilt_immich(library, immich):
+    import json
+    path = create_photo(library, 'a.jpg')
+    create_photo(library, 'b.jpg')
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes', sync_manifest='yes', faces_restore_after_minutes=0)
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240))
+    immich.persons['ann'] = 'person-ann'
+    immich.person_attributes['Ann'] = {'birthDate': '1990-05-17', 'isHidden': False, 'isFavorite': True}
+    album_id = immich.add_album('Summer', ['a.jpg', 'b.jpg'])
+    immich.albums[album_id].update(description='Holidays', order='asc', cover=immich.asset_for('b.jpg')['id'])
+
+    run_batch(immich)
+    # The album moved the files; Immich scans, the albums come back from the files
+    manifest = json.load(open(manifest_file(library)))
+    assert manifest['people']['Ann'] == {'birthDate': '1990-05-17', 'isFavorite': True, 'isHidden': False}
+    assert manifest['albums']['Summer']['description'] == 'Holidays'
+    assert manifest['albums']['Summer']['order'] == 'asc'
+    assert manifest['albums']['Summer']['cover'].endswith('b.jpg')
+
+    # A new, empty Immich scans the same library
+    rebuilt = FakeImmich(library)
+    rebuilt.ids = itertools.count(1000)   # a new Immich has new IDs
+    rebuilt.scan()
+    run_batch(rebuilt)
+    run_batch(rebuilt)
+
+    album = [a for a in rebuilt.albums.values() if a['albumName'] == 'Summer'][0]
+    assert (album['description'], album['order']) == ('Holidays', 'asc')
+    assert rebuilt.paths_cover(album) .endswith('b.jpg')
+    assert rebuilt.person_attributes['Ann'] == {'birthDate': '1990-05-17', 'isHidden': False, 'isFavorite': True}
+    assert sorted(p['name'] for p in rebuilt.asset_for('a.jpg')['people']) == ['Ann']
+    # The manifest survived the rebuild
+    assert json.load(open(manifest_file(library)))['people']['Ann']['birthDate'] == '1990-05-17'
+
+
+def test_the_manifest_is_off_by_default_and_unusable_ones_are_ignored(library, immich):
+    create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    assert not os.path.exists(manifest_file(library))
+
+    configure(sync_manifest='yes')
+    with open(manifest_file(library), 'w') as f:
+        f.write('{broken')
+    run_batch(immich)
+    assert 'albums' in open(manifest_file(library)).read()
+
+
+def test_entries_immich_lacks_are_kept_for_a_while(library):
+    from elodie.plugins.immich import manifest
+    old = {'people': {'Ann': {'isHidden': False, 'missingSince': 100}}, 'albums': {'Gone': {'order': 'asc'}}}
+    merged = manifest.merge(old, {}, {}, now=100 + manifest.MISSING_FOR - 1)
+    assert 'Ann' in merged['people'] and 'Gone' in merged['albums']
+    merged = manifest.merge(old, {}, {}, now=100 + manifest.MISSING_FOR + 1)
+    assert merged['people'] == {} and 'Gone' in merged['albums']

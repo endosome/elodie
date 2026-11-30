@@ -28,6 +28,7 @@ from elodie import constants
 from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
 from elodie.plugins.immich import inbox
+from elodie.plugins.immich import manifest as manifest_module
 from elodie.plugins.immich import regions
 from elodie.media.base import Base
 from elodie.media.photo import Photo
@@ -268,13 +269,43 @@ class ImmichApiClient(object):
                 return None
             page += 1
 
-    def create_person(self, name):
-        """Create a person, needs person.create."""
+    def get_people(self):
+        """All named people of the user, hidden ones too. Needs person.read.
+
+        :returns: list of person dicts
+        """
+        people = []
+        page = 1
+        while True:
+            result = self._request('GET', '/people', params={
+                'withHidden': 'true', 'page': page, 'size': 1000}) or {}
+            people.extend(p for p in result.get('people') or []
+                          if p.get('name'))
+            if not result.get('hasNextPage'):
+                return people
+            page += 1
+
+    def create_person(self, name, attributes=None):
+        """Create a person, needs person.create.
+
+        :param dict attributes: birthDate, isHidden, isFavorite, color
+        """
         if constants.dry_run:
             print('[DRY-RUN][Immich] Would create person: {}'.format(name))
             return 'dry-run-person-id'
+        body = {'name': name}
+        body.update({k: v for k, v in (attributes or {}).items()
+                     if v is not None})
         return self._request('POST', '/people', retry=False,
-                             json={'name': name})['id']
+                             json=body)['id']
+
+    def update_album(self, album_id, **fields):
+        """Change an album's description, order or cover
+        (albumThumbnailAssetId). Needs album.update."""
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would update album {}'.format(album_id))
+            return
+        self._request('PATCH', '/albums/{}'.format(album_id), json=fields)
 
     def create_face(self, asset_id, person_id, box):
         """Add a face of a person to an asset, needs face.create.
@@ -372,6 +403,12 @@ class Immich(PluginBase):
     sync_keywords:
         yes to store albums as the tags Albums/<name> and, with sync_people,
         people as People/<name> in the photos' tag lists, 'no' by default.
+    sync_manifest:
+        yes to keep the attributes which belong to no file (the birth date,
+        visibility and favorite of people; the description, order and cover
+        of albums) in .immich-manifest.json in the library and to apply them
+        when the plugin creates a person or an album, 'no' by default. Needs
+        the permissions person.read and album.update.
     sidecar_inbox:
         yes to take the edits Immich writes to <file>.xmp (description,
         position, date, tags) into the files, 'no' by default. Immich needs to
@@ -433,6 +470,7 @@ class Immich(PluginBase):
         self.sync_people = self._flag(config.get('sync_people'))
         self.sync_archive = self._flag(config.get('sync_archive'))
         self.sync_faces = self._flag(config.get('sync_faces'))
+        self.sync_manifest = self._flag(config.get('sync_manifest'))
         self.sync_keywords = self._flag(config.get('sync_keywords'))
         self.sidecar_owner = config.get('sidecar_owner')
         self.move_on = str(config.get('move_on', 'albums')).lower()
@@ -790,6 +828,13 @@ class Sync(object):
         self.writes = 0
         self.moves = 0
         self.person_ids = {}
+        self.manifest = (manifest_module.load(plugin.elodie_library_path)
+                         if plugin.sync_manifest else None)
+        # name -> attributes of the albums Immich has, cover as an asset ID
+        self.album_attributes = {}
+        # asset ID -> path of its file in the library, for covers
+        self.paths_by_id = {}
+        self.ids_by_path = {}
         # Changes for Immich are collected and applied together:
         #  album name -> set of asset IDs, favorite -> set of asset IDs
         self.album_additions = {}
@@ -860,6 +905,13 @@ class Sync(object):
                     person['name'] for person in asset.get('people') or []
                     if person.get('name') and not person.get('isHidden')}),
             }
+        for asset_id, asset in assets.items():
+            relative = os.path.relpath(
+                self.plugin.to_elodie_path(asset['originalPath']) or '',
+                self.plugin.elodie_library_path)
+            if not relative.startswith('..') and relative != '.':
+                self.paths_by_id[asset_id] = relative.replace(os.sep, '/')
+                self.ids_by_path[relative.replace(os.sep, '/')] = asset_id
         memberships = self.get_album_memberships()
         self.log('{} assets and {} albums in Immich'.format(
             len(assets), len(self.album_ids)))
@@ -901,6 +953,12 @@ class Sync(object):
                     self.plugin.FORGET_AFTER:
                 del self.state[asset_id]
         self.plugin.save_state(self.state)
+        try:
+            self.restore_covers()
+            self.write_manifest()
+        except (ImmichError, OSError) as e:
+            self.counts['errors'] += 1
+            self.plugin.display('Could not write the manifest: {}'.format(e))
 
         self.plugin.display(
             'Synced {assets} assets: {files_changed} files changed, '
@@ -919,6 +977,83 @@ class Sync(object):
 
     #: Seconds after which a move whose asset did not appear is reported.
     PENDING_MOVE_ALERT = 7 * 24 * 3600
+
+    def note_moved(self, asset_id, new_path):
+        """Remember where a file went, the manifest names covers by path."""
+        relative = os.path.relpath(new_path, self.plugin.elodie_library_path)
+        self.paths_by_id[asset_id] = relative.replace(os.sep, '/')
+
+    def restore_covers(self):
+        """An album whose cover is a file which moved, and so a new asset, gets
+        the cover back from the manifest."""
+        for name, saved in (self.manifest or {}).get('albums', {}).items():
+            attributes = self.album_attributes.get(name)
+            cover = self.ids_by_path.get(saved.get('cover'))
+            if (attributes is None or not cover or
+                    name not in self.album_ids or
+                    attributes.get('cover') == cover):
+                continue
+            try:
+                self.client.update_album(self.album_ids[name][0],
+                                         albumThumbnailAssetId=cover)
+                attributes['cover'] = cover
+            except ImmichError as e:
+                self.counts['errors'] += 1
+                self.plugin.display('Could not restore the cover of album '
+                                    '{}: {}'.format(name, e))
+
+    def apply_manifest_to_album(self, name):
+        """Give an album the plugin just created its description, order and
+        cover from the manifest, i.e. when Immich is rebuilt."""
+        saved = (self.manifest or {}).get('albums', {}).get(name)
+        album_id = self.album_ids[name][0]
+        attributes = {'description': '', 'order': 'desc', 'cover': None}
+        if not saved:
+            self.album_attributes[name] = attributes
+            return
+        fields = {}
+        if saved.get('description'):
+            fields['description'] = saved['description']
+        if saved.get('order') in ('asc', 'desc'):
+            fields['order'] = saved['order']
+        cover = self.ids_by_path.get(saved.get('cover'))
+        if cover:
+            fields['albumThumbnailAssetId'] = cover
+        if fields:
+            try:
+                self.client.update_album(album_id, **fields)
+            except ImmichError as e:
+                self.counts['errors'] += 1
+                self.plugin.display('Could not restore album {}: {}'.format(
+                    name, e))
+                return
+        attributes.update({'description': fields.get('description', ''),
+                           'order': fields.get('order', 'desc'),
+                           'cover': cover})
+        self.album_attributes[name] = attributes
+
+    def write_manifest(self):
+        """Write the manifest of people and albums."""
+        if self.manifest is None or constants.dry_run:
+            return
+        people = None
+        if 'people' in self.fields:
+            people = {}
+            for person in self.client.get_people():
+                people[person['name']] = {
+                    key: person.get(key) for key in manifest_module.PERSON_KEYS
+                    if person.get(key) is not None}
+        albums = {}
+        for name, attributes in self.album_attributes.items():
+            albums[name] = {
+                'description': attributes.get('description') or '',
+                'order': attributes.get('order') or 'desc',
+                'cover': self.paths_by_id.get(attributes.get('cover')),
+            }
+        current = manifest_module.merge(
+            self.manifest, people if people is not None else
+            {n: a for n, a in self.manifest['people'].items()}, albums)
+        manifest_module.save(self.plugin.elodie_library_path, current)
 
     def check_pending_moves(self, assets):
         """Forget the moves whose new asset exists, report the others after
@@ -1139,6 +1274,10 @@ class Sync(object):
             # Albums with the same name are one album in the file, new
             #  assets are added to the oldest one.
             self.album_ids.setdefault(name, []).append(album['id'])
+            self.album_attributes.setdefault(name, {
+                'description': album.get('description') or '',
+                'order': album.get('order') or 'desc',
+                'cover': album.get('albumThumbnailAssetId')})
             if not album.get('assetCount'):
                 continue
             # Without the filters for offline and trashed assets: Immich pages
@@ -1251,6 +1390,7 @@ class Sync(object):
                 new_path = path
 
         if new_path != path:
+            self.note_moved(asset_id, new_path)
             # Immich sees the moved file as a new asset, its albums and
             #  favorite are restored from the file then. The asset becomes
             #  offline, if the file comes back to its path Immich restores
@@ -1378,7 +1518,10 @@ class Sync(object):
         if key not in self.person_ids:
             person_id = self.client.find_person(name)
             if person_id is None:
-                person_id = self.client.create_person(name)
+                saved = (self.manifest or {}).get('people', {}).get(name)
+                person_id = self.client.create_person(name, {
+                    key: saved.get(key) for key in manifest_module.PERSON_KEYS
+                } if saved else None)
             self.person_ids[key] = person_id
         return self.person_ids[key]
 
@@ -1596,12 +1739,15 @@ class Sync(object):
         failed = set()
         for name, asset_ids in sorted(self.album_additions.items()):
             try:
-                if name not in self.album_ids:
+                created = name not in self.album_ids
+                if created:
                     album = self.client.create_album(name)
                     self.album_ids[name] = [album['id']]
                     self.log('Created album {}'.format(name))
                 failed |= self.client.add_assets_to_album(
                     self.album_ids[name][0], asset_ids)
+                if created:
+                    self.apply_manifest_to_album(name)
             except ImmichError as e:
                 self.plugin.display('Could not add {} assets to album {}: '
                                     '{}'.format(len(asset_ids), name, e))

@@ -36,6 +36,7 @@ external_library_path=/path/to/your/library/in/immich
 * **elodie_library_path** (optional): The folder of your Elodie library as Elodie sees it. It's only needed when it differs from `external_library_path`, i.e. when Immich runs in Docker or on another computer. For example `external_library_path=/mnt/photos` and `elodie_library_path=/home/me/photos`.
 * **sync_people**, **sync_faces**, **sync_archive**, **sync_keywords** (optional): `yes` to store more in the files, `no` by default (see below). Switching one on reads each file once, writes it if the field differs, and counts against `max_writes_per_run`, so run `./elodie.py batch --dry-run` first.
 * **sidecar_inbox**, **sidecar_owner** (optional): see "Edits made in Immich".
+* **sync_manifest** (optional): `yes` to keep what belongs to no single file in `.immich-manifest.json` in the library: the birth date, visibility and favorite of people, the description, order and cover of albums (needs `person.read` and `album.update`). It is written at the end of every run and applied when the plugin creates a person or an album, so a rebuild needs nothing special, see "Rebuilding Immich". The covers are named by path.
 * **move_on** (optional): `albums` (the default), `metadata` or `never`. The plugin moves a file to another folder when its albums change (`albums`), also when an edit made in Immich changes its date or place and so its folder or name (`metadata`, needs `sidecar_inbox`), or never. A move only follows from the edit: a file which is elsewhere for another reason stays. **max_moves_per_run** (optional) limits those moves, 0 for no limit.
 * **faces_restore_after_minutes** (optional): 60 by default, see "Moves".
 * **timeout** (optional): Seconds to wait for a response of Immich, 30 by default.
@@ -92,6 +93,10 @@ A favorite in Immich is a rating of 5 in the photo (`XMP:Rating`). Removing the 
 Immich cannot keep an asset when its file's path changes: the moved file is a new asset, the old one goes offline. The state kept in the files comes back on the new asset at the next run after Immich scanned it: albums, favorite and archive (as always), and with `sync_faces` the faces: a region the plugin wrote becomes the face of its person on the new asset. A face which Immich detected where the region is (more than half of the region) is named, any other region is added as a face of its own, and a missing person is created. This waits `faces_restore_after_minutes` after Immich created the asset, so that its face detection has run; use 0 without machine learning. Moves which Immich did not pick up after 7 days are reported.
 
 Lost for good on a move: comments and likes of the asset, its place in memories, shared links, stacks, non-destructive edits, unnamed face clusters and duplicate decisions.
+
+### Rebuilding Immich
+
+The files hold what is worth keeping, so Immich can be deleted and created again: add the library as an external library, let Immich scan it, and run `./elodie.py batch`. Descriptions, places, dates and tags come back when Immich reads the files; albums, favorites and archived photos from the plugin's fields; the people and their faces from the names and regions (a person is created, the face is added where the region is, after `faces_restore_after_minutes`); with `sync_manifest` also the birth dates and the other attributes of people and the description, order and cover of albums. Not in the files: comments and likes, memories, shared links, stacks, non-destructive edits, unnamed face clusters, duplicate decisions. Immich's own import of faces from files stays off: with it on, every metadata read would add each named face a second time.
 
 ### Live Photos
 

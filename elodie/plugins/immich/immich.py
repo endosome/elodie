@@ -1084,9 +1084,13 @@ class Sync(object):
         journal = inbox.Journal(self.plugin.db.db_file + '.journal')
         rejected = self.plugin.db.get('inbox_rejected') or {}
         refresh = set()
+        backups = self.plugin.db.db_file + '.sidecars'
+        self.sidecar_backups = backups
         for asset_id in sorted(assets, key=lambda i: assets[i]['originalPath']):
             path = self.plugin.to_elodie_path(assets[asset_id]['originalPath'])
             sidecar = inbox.sidecar_path(path) if path else None
+            if sidecar is not None and not constants.dry_run:
+                self.restore_sidecar(path, sidecar, backups)
             if sidecar is None or not (
                     os.path.lexists(sidecar) or
                     os.path.lexists(sidecar + inbox.WORKING_SUFFIX)):
@@ -1109,6 +1113,19 @@ class Sync(object):
                                     'again: {}'.format(len(refresh), e))
         if not constants.dry_run:
             self.plugin.db.set('inbox_rejected', rejected)
+
+    def restore_sidecar(self, path, sidecar, backups):
+        """Put back the sidecar of a file which cannot store its metadata
+        when Immich deleted it, i.e. when the asset was purged from its
+        trash: the original stays, and the sidecar was all it had."""
+        relative = os.path.relpath(path, self.plugin.elodie_library_path)
+        relative = relative.replace(os.sep, '/')
+        if (os.path.lexists(sidecar) or
+                not os.path.isfile(inbox.backup_path(backups, relative))):
+            return
+        if inbox.restore(sidecar, backups, relative):
+            self.plugin.display('Put back the sidecar {} which Immich '
+                                'deleted'.format(sidecar))
 
     def take_edit(self, asset_id, path, owner_uid, journal, rejected):
         """Take the edit of one sidecar.
@@ -1157,6 +1174,15 @@ class Sync(object):
                 raise
         except inbox.InboxRejected as e:
             # The sidecar stays, Immich keeps using it. Reported once.
+            if (isinstance(e, inbox.InboxUnstorable) or media is None) and \
+                    os.path.lexists(sidecar) and not constants.dry_run:
+                relative = os.path.relpath(
+                    path, self.plugin.elodie_library_path).replace(os.sep, '/')
+                try:
+                    inbox.back_up(sidecar, self.sidecar_backups, relative)
+                except OSError as backup_error:
+                    self.plugin.display('Could not keep a copy of {}: {}'
+                                        .format(sidecar, backup_error))
             rejected[path] = seen
             if os.path.lexists(sidecar):
                 info = os.lstat(sidecar)

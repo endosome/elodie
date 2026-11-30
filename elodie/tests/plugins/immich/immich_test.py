@@ -1888,3 +1888,53 @@ def test_entries_immich_lacks_are_kept_for_a_while(library):
     assert 'Ann' in merged['people'] and 'Gone' in merged['albums']
     merged = manifest.merge(old, {}, {}, now=100 + manifest.MISSING_FOR + 1)
     assert merged['people'] == {} and 'Gone' in merged['albums']
+
+
+def test_the_cover_of_an_album_is_restored_when_its_file_moved(library, immich):
+    import json
+    create_photo(library, 'a.jpg', album='Summer')
+    create_photo(library, 'b.jpg', album='Summer')
+    immich.scan()
+    configure(sync_manifest='yes')
+    album_id = immich.add_album('Summer', ['a.jpg', 'b.jpg'])
+    immich.albums[album_id]['cover'] = immich.asset_for('b.jpg')['id']
+    run_batch(immich)
+    manifest = json.load(open(manifest_file(library)))
+    assert manifest['albums']['Summer']['cover'].endswith('b.jpg')
+
+    # b.jpg moves (another album) and so becomes a new asset; Immich picks another cover
+    immich.add_album('Winter', ['b.jpg'])
+    run_batch(immich)
+    immich.scan()
+    immich.albums[album_id]['cover'] = immich.asset_for('a.jpg')['id']
+    run_batch(immich)
+
+    assert immich.albums[album_id]['cover'] == immich.asset_for('b.jpg')['id']
+    assert json.load(open(manifest_file(library)))['albums']['Summer']['cover'].endswith('b.jpg')
+
+
+def test_the_sidecar_of_a_file_which_cannot_store_it_is_kept_and_put_back_after_a_purge(library, immich):
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    sidecar = make_sidecar(path, Description='only in the sidecar')
+    content = open(sidecar, 'rb').read()
+
+    with mock.patch.object(Immich, 'display') as first:
+        run_batch(immich)
+    assert os.path.exists(sidecar)
+    assert [c for c in first.call_args_list if 'is not taken' in c[0][0]]
+    backup = Immich().db.db_file + '.sidecars/' + os.path.relpath(path, library) + '.xmp'
+    assert open(backup, 'rb').read() == content
+
+    # Immich purges the asset: it deletes the sidecar it wrote, the original stays
+    os.remove(sidecar)
+    with mock.patch.object(Immich, 'display') as second:
+        run_batch(immich)
+    assert open(sidecar, 'rb').read() == content
+    assert [c for c in second.call_args_list if 'Put back the sidecar' in c[0][0]]
+    # and nothing more to do afterwards
+    with mock.patch.object(Immich, 'display') as third:
+        run_batch(immich)
+    assert not [c for c in third.call_args_list if 'Put back' in c[0][0]]

@@ -59,6 +59,12 @@ class InboxRejected(Exception):
     pass
 
 
+class InboxUnstorable(InboxRejected):
+    """The file cannot store the edit (i.e. MKV, which ExifTool cannot write):
+    the sidecar stays the only place which has it."""
+    pass
+
+
 class Edit(object):
     """The edits found in a sidecar, a field Immich did not edit is None."""
 
@@ -323,7 +329,7 @@ def apply_edit(media, edit, journal):
     finally:
         written = media.write_batched()
     if not written:
-        raise InboxRejected('the file cannot store {}'.format(
+        raise InboxUnstorable('the file cannot store {}'.format(
             ', '.join(fields)))
 
     problems = verify_edit(type(media)(media.source), edit, tags)
@@ -386,6 +392,41 @@ def take_sidecar(path, owner_uid):
     except InboxRejected:
         give_back(working, sidecar)
         raise
+
+
+def backup_path(backup_dir, relative):
+    """Where the copy of a sidecar is kept, for a path in the library."""
+    return os.path.join(backup_dir, *relative.split('/')) + '.xmp'
+
+
+def back_up(sidecar, backup_dir, relative):
+    """Keep a copy of a sidecar which is the only store of its edits. Immich
+    deletes the sidecar it wrote when its asset is purged, the original stays.
+    """
+    target = backup_path(backup_dir, relative)
+    os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+    temporary = target + '.tmp'
+    with open(sidecar, 'rb') as source, open(temporary, 'wb') as copy:
+        copy.write(source.read(MAX_SIDECAR_SIZE + 1))
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, target)
+
+
+def restore(sidecar, backup_dir, relative):
+    """Put a copy back where Immich deleted the sidecar. It belongs to the
+    plugin's user then, Immich cannot delete it again.
+
+    :returns: bool, True if it was restored
+    """
+    source = backup_path(backup_dir, relative)
+    if os.path.lexists(sidecar) or not os.path.isfile(source):
+        return False
+    temporary = sidecar + '.restoring'
+    with open(source, 'rb') as copy, open(temporary, 'wb') as target:
+        target.write(copy.read(MAX_SIDECAR_SIZE + 1))
+    os.chmod(temporary, 0o644)
+    os.rename(temporary, sidecar)
+    return True
 
 
 def give_back(working, sidecar):

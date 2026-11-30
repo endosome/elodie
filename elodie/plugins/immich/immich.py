@@ -1086,11 +1086,11 @@ class Sync(object):
         refresh = set()
         backups = self.plugin.db.db_file + '.sidecars'
         self.sidecar_backups = backups
+        if not constants.dry_run:
+            refresh |= self.restore_sidecars(backups)
         for asset_id in sorted(assets, key=lambda i: assets[i]['originalPath']):
             path = self.plugin.to_elodie_path(assets[asset_id]['originalPath'])
             sidecar = inbox.sidecar_path(path) if path else None
-            if sidecar is not None and not constants.dry_run:
-                self.restore_sidecar(path, sidecar, backups)
             if sidecar is None or not (
                     os.path.lexists(sidecar) or
                     os.path.lexists(sidecar + inbox.WORKING_SUFFIX)):
@@ -1114,18 +1114,36 @@ class Sync(object):
         if not constants.dry_run:
             self.plugin.db.set('inbox_rejected', rejected)
 
-    def restore_sidecar(self, path, sidecar, backups):
-        """Put back the sidecar of a file which cannot store its metadata
-        when Immich deleted it, i.e. when the asset was purged from its
-        trash: the original stays, and the sidecar was all it had."""
-        relative = os.path.relpath(path, self.plugin.elodie_library_path)
-        relative = relative.replace(os.sep, '/')
-        if (os.path.lexists(sidecar) or
-                not os.path.isfile(inbox.backup_path(backups, relative))):
-            return
-        if inbox.restore(sidecar, backups, relative):
-            self.plugin.display('Put back the sidecar {} which Immich '
-                                'deleted'.format(sidecar))
+    def restore_sidecars(self, backups):
+        """Put back the sidecars of files which cannot store their metadata
+        when Immich deleted them, i.e. when the asset was purged from its
+        trash: the original stays, and the sidecar was all it had. Done for
+        every copy, the asset may not be in Immich at the moment (it is
+        found again by the next scan, which reads the sidecar).
+
+        :returns: set of the IDs of assets which exist already and are to
+            read their file again
+        """
+        refresh = set()
+        if not os.path.isdir(backups):
+            return refresh
+        for folder, _, names in os.walk(backups):
+            for name in names:
+                if not name.endswith('.xmp'):
+                    continue
+                relative = os.path.relpath(os.path.join(folder, name),
+                                           backups).replace(os.sep, '/')[:-4]
+                original = os.path.join(self.plugin.elodie_library_path,
+                                        *relative.split('/'))
+                sidecar = inbox.sidecar_path(original)
+                if not os.path.isfile(original):
+                    continue
+                if inbox.restore(sidecar, backups, relative):
+                    self.plugin.display('Put back the sidecar {} which '
+                                        'Immich deleted'.format(sidecar))
+                    if relative in self.ids_by_path:
+                        refresh.add(self.ids_by_path[relative])
+        return refresh
 
     def take_edit(self, asset_id, path, owner_uid, journal, rejected):
         """Take the edit of one sidecar.

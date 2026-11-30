@@ -1938,3 +1938,19 @@ def test_the_sidecar_of_a_file_which_cannot_store_it_is_kept_and_put_back_after_
     with mock.patch.object(Immich, 'display') as third:
         run_batch(immich)
     assert not [c for c in third.call_args_list if 'Put back' in c[0][0]]
+
+
+def test_the_sidecar_is_put_back_also_when_the_purged_asset_is_gone_from_immich(library, immich):
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    sidecar = make_sidecar(path, Description='only in the sidecar')
+    content = open(sidecar, 'rb').read()
+    run_batch(immich)
+    os.remove(sidecar)
+    immich.assets.pop(immich.asset_for('clip.webm')['id'])
+
+    run_batch(immich)
+
+    assert open(sidecar, 'rb').read() == content

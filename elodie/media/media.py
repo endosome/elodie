@@ -45,6 +45,9 @@ class Media(Base):
         self.album_keys = ['XMP-xmpDM:Album', 'XMP:Album']
         self.title_key = 'XMP:Title'
         self.description_key = 'XMP:Description'
+        # Written with the description, so that the programs which read only
+        #  one of the tags show it. Elodie reads description_key.
+        self.description_extra_keys = ['EXIF:ImageDescription']
         self.latitude_keys = ['EXIF:GPSLatitude']
         self.longitude_keys = ['EXIF:GPSLongitude']
         self.latitude_ref_key = 'EXIF:GPSLatitudeRef'
@@ -296,10 +299,11 @@ class Media(Base):
 
         return status
 
-    def set_date_taken(self, time):
+    def set_date_taken(self, time, offset=None):
         """Set the date/time a photo was taken.
 
         :param datetime time: datetime object of when the photo was taken
+        :param str offset: UTC offset of the time like +01:00, if it is known
         :returns: bool
         """
         if(time is None):
@@ -309,19 +313,30 @@ class Media(Base):
                            date_taken=dates.wall_clock(time)):
             return True
 
-        status = self.__set_tags(self.get_date_taken_tags(time))
+        status = self.__set_tags(self.get_date_taken_tags(time, offset))
         self.reset_cache()
         return status
 
-    def get_date_taken_tags(self, time):
+    #: Dates which are not written when the date taken is set: the date of
+    #: the last modification is not the date taken, it is only read when no
+    #: other date exists.
+    date_taken_read_only_keys = ('EXIF:ModifyDate',)
+
+    def get_date_taken_tags(self, time, offset=None):
         """Get the tags to write for a date taken. Photos store the date
-        as it is, without a time zone.
+        as it is, without a time zone, and its offset to UTC when it is known.
 
         :param datetime time: The date without a time zone.
+        :param str offset: UTC offset like +01:00.
         :returns: dict
         """
         formatted_time = time.strftime('%Y:%m:%d %H:%M:%S')
-        return {key: formatted_time for key in self.exif_map['date_taken']}
+        tags = {key: formatted_time for key in self.exif_map['date_taken']
+                if key not in self.date_taken_read_only_keys}
+        if offset:
+            tags['EXIF:OffsetTimeOriginal'] = offset
+            tags['EXIF:OffsetTimeDigitized'] = offset
+        return tags
 
     def set_description(self, description):
         """Set description for a photo or video
@@ -339,7 +354,8 @@ class Media(Base):
                            description=description):
             return True
 
-        tags = {self.description_key: description}
+        tags = {key: description for key in
+                [self.description_key] + self.description_extra_keys}
         status = self.__set_tags(tags)
         self.reset_cache()
 
@@ -369,12 +385,17 @@ class Media(Base):
             tags[self.latitude_ref_key] = 'S' if latitude < 0 else 'N'
             tags[self.longitude_ref_key] = 'W' if longitude < 0 else 'E'
 
+        tags.update(self.get_position_tags(latitude, longitude))
         if self.batched_tags is not None:
             self.batched_position = (latitude, longitude)
         status = self.__set_tags(tags)
         self.reset_cache()
 
         return status
+
+    def get_position_tags(self, latitude, longitude):
+        """Tags written with the position besides the first key."""
+        return {}
 
     def set_original_name(self, name=None):
         """Sets the original name EXIF tag if not already set.

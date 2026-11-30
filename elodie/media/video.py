@@ -12,6 +12,7 @@ import os
 import re
 
 from elodie import dates
+from elodie.dates import parse_offset
 from .media import Media
 
 
@@ -40,6 +41,7 @@ class Video(Media):
             'Matroska:DateTimeOriginal'
         ]
         self.title_key = 'XMP:DisplayName'
+        self.description_extra_keys = ['QuickTime:Description']
         self.latitude_keys = [
             'XMP:GPSLatitude',
             # 'QuickTime:GPSLatitude',
@@ -142,19 +144,30 @@ class Video(Media):
 
         return dates.local_time(seconds_since_epoch)
 
-    def get_date_taken_tags(self, time):
+    def get_position_tags(self, latitude, longitude):
+        """The position also in QuickTime, which players and Apple's
+        applications read, not only in XMP."""
+        return {'QuickTime:GPSCoordinates': '{} {}'.format(latitude,
+                                                             longitude)}
+
+    def get_date_taken_tags(self, time, offset=None):
         """Get the tags to write for a date taken, like phones write them:
         QuickTime:CreationDate is the local time with its time zone, the
         dates which are in UTC by the specification are in UTC. The time zone
         is the one of the GPS position or else the one of the computer.
 
         :param datetime time: The local date without a time zone.
+        :param str offset: UTC offset like +01:00 when it is known, otherwise
+            the one of the GPS position or the computer is used.
         :returns: dict
         """
-        local = dates.localize(time, self.get_coordinate('latitude'),
-                               self.get_coordinate('longitude'))
-        offset = local.strftime('%z')
-        offset = '{}:{}'.format(offset[:3], offset[3:])
+        if offset:
+            local = time.replace(tzinfo=timezone(parse_offset(offset)))
+        else:
+            local = dates.localize(time, self.get_coordinate('latitude'),
+                                   self.get_coordinate('longitude'))
+            offset = local.strftime('%z')
+            offset = '{}:{}'.format(offset[:3], offset[3:])
         utc = local.astimezone(timezone.utc)
 
         tags = {}

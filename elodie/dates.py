@@ -14,6 +14,7 @@ time applies.
 """
 
 import calendar
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -136,3 +137,20 @@ def utc_to_local(value, latitude=None, longitude=None):
         local = value.replace(tzinfo=timezone.utc).astimezone(zone)
         return wall_clock(local.replace(tzinfo=None))
     return local_time(calendar.timegm(value.timetuple()))
+
+
+def parse_offset(offset):
+    """The UTC offset of a string like +01:00, -0330 or Z.
+
+    :param str offset:
+    :returns: datetime.timedelta
+    :raises ValueError: if it is no offset
+    """
+    if offset in ('Z', 'z'):
+        return timedelta(0)
+    match = re.match(r'^([-+])(\d{2}):?(\d{2})$', offset or '')
+    if match is None or int(match.group(2)) > 14 or int(match.group(3)) > 59:
+        raise ValueError('Not a UTC offset: {!r}'.format(offset))
+    delta = timedelta(hours=int(match.group(2)),
+                      minutes=int(match.group(3)))
+    return -delta if match.group(1) == '-' else delta

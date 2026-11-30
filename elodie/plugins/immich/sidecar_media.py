@@ -51,6 +51,11 @@ class SidecarMedia(Photo):
             return None
         return super(SidecarMedia, self).get_date_taken()
 
+    def get_region_info(self):
+        if not os.path.exists(self.source):
+            return None, []
+        return super(SidecarMedia, self).get_region_info()
+
 
 def open_for_writing(path):
     """The sidecar media object of a file, its sidecar made the plugin's own

@@ -2003,7 +2003,8 @@ def test_the_state_of_a_webm_is_kept_in_its_sidecar_and_survives_a_rebuild(libra
 def test_a_webm_without_a_sidecar_is_synced_when_switched_on_from_the_start(library, immich):
     # Seen in a rehearsal on mill: the state of a new asset was read from a
     #  sidecar which did not exist yet, and the sync of the file failed
-    configure(unwritable_sidecars='yes')
+    configure(unwritable_sidecars='yes', sync_people='yes', sync_faces='yes',
+              sync_archive='yes', sync_keywords='yes')
     path = create_file(library, 'clip.webm', 'video.webm')
     immich.scan()
     with mock.patch.object(Immich, 'display') as display:

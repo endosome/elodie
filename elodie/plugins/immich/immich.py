@@ -255,6 +255,19 @@ class ImmichApiClient(object):
         self._request('PUT', '/assets/%s' % asset_id,
                       json={'livePhotoVideoId': video_id})
 
+    def copy_asset(self, source_id, target_id):
+        """Give an asset the shared links and the stack of another one, i.e.
+        the old asset of a file which moved. Albums, favorite and sidecar stay
+        with the file. Needs the permission asset.copy."""
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would copy shared links and stack from '
+                  '{} to {}'.format(source_id, target_id))
+            return
+        self._request('PUT', '/assets/copy', retry=False, json={
+            'sourceId': source_id, 'targetId': target_id,
+            'sharedLinks': True, 'stack': True, 'albums': False,
+            'favorite': False, 'sidecar': False})
+
     def find_person(self, name):
         """The ID of the person with a name, None if there is none. Needs
         the permission person.read."""
@@ -416,6 +429,10 @@ class Immich(PluginBase):
         <file>.xmp, 'no' by default. The sidecar becomes the plugin's own,
         Immich cannot write to it afterwards: edits made in Immich for such
         a file are not kept.
+    carry_over_links:
+        yes to give the new asset of a file which moved the shared links and
+        the stack of the old one, 'no' by default. Needs the permission
+        asset.copy.
     sidecar_inbox:
         yes to take the edits Immich writes to <file>.xmp (description,
         position, date, tags) into the files, 'no' by default. Immich needs to
@@ -478,6 +495,7 @@ class Immich(PluginBase):
         self.sync_archive = self._flag(config.get('sync_archive'))
         self.sync_faces = self._flag(config.get('sync_faces'))
         self.sync_manifest = self._flag(config.get('sync_manifest'))
+        self.carry_over_links = self._flag(config.get('carry_over_links'))
         self.unwritable_sidecars = self._flag(
             config.get('unwritable_sidecars'))
         self.sync_keywords = self._flag(config.get('sync_keywords'))
@@ -1074,8 +1092,19 @@ class Sync(object):
         paths = {self.plugin.to_elodie_path(a['originalPath'])
                  for a in assets.values()}
         now = time.time()
+        ids = {self.plugin.to_elodie_path(a['originalPath']): a['id']
+               for a in assets.values()}
         for path, info in list(pending.items()):
             if path in paths:
+                if (self.plugin.carry_over_links and info.get('old_asset') and
+                        not constants.dry_run):
+                    try:
+                        self.client.copy_asset(info['old_asset'], ids[path])
+                    except ImmichError as e:
+                        self.counts['errors'] += 1
+                        self.plugin.display(
+                            'Could not give {} the shared links and the stack '
+                            'of the old asset: {}'.format(path, e))
                 del pending[path]
             elif now - info.get('since', now) > self.PENDING_MOVE_ALERT:
                 self.plugin.display(
@@ -1253,17 +1282,11 @@ class Sync(object):
                                         destination_after)):
             return
         video = filesystem.find_live_photo_video(path, media)
-        new_path = self.organize(path, video)
+        new_path = self.organize(path, video, asset_id)
         if not new_path or new_path == path:
             return
         self.moves += 1
         self.update_checksum(new_path)
-        # Immich sees a new asset, the next runs carry what the file holds
-        #  over to it. The old one is never deleted by the plugin.
-        pending = self.plugin.db.get('pending_moves') or {}
-        pending[new_path] = {'old_asset': asset_id, 'since': int(time.time())}
-        if not constants.dry_run:
-            self.plugin.db.set('pending_moves', pending)
 
     def repair_live_photos(self, assets, user_id):
         """Link the photos of Live Photos to their video again when the video
@@ -1693,7 +1716,7 @@ class Sync(object):
             self.update_checksum(video)
         if not albums_changed or self.plugin.move_on == 'never':
             return path
-        return self.organize(path, video)
+        return self.organize(path, video, self.current_asset_id)
 
     def write_sidecar_state(self, path, merged, changed, albums_changed):
         """Write the state into the sidecar of a file ExifTool cannot write
@@ -1715,9 +1738,19 @@ class Sync(object):
         self.counts['files_changed'] += 1
         if not albums_changed or self.plugin.move_on == 'never':
             return path
-        return self.organize(path, None)
+        return self.organize(path, None, self.current_asset_id)
 
-    def organize(self, path, video=None):
+    def note_pending_move(self, asset_id, new_path):
+        """Remember a move: Immich sees a new asset, the next runs carry what
+        the file holds over to it (and shared links and the stack with
+        carry_over_links). The old one is never deleted by the plugin."""
+        if not asset_id or constants.dry_run:
+            return
+        pending = self.plugin.db.get('pending_moves') or {}
+        pending[new_path] = {'old_asset': asset_id, 'since': int(time.time())}
+        self.plugin.db.set('pending_moves', pending)
+
+    def organize(self, path, video=None, asset_id=None):
         """Move a file to the folder its metadata gives it, with the video of
         its Live Photo.
 
@@ -1746,6 +1779,7 @@ class Sync(object):
         if new_path != path:
             self.counts['files_moved'] += 1
             self.log('Moved {} to {}'.format(path, new_path))
+            self.note_pending_move(asset_id, new_path)
             if (self.uses_sidecar(path) and
                     os.path.isfile(sidecar_media.sidecar_of(new_path)) and
                     os.path.lexists(sidecar_media.sidecar_of(path))):

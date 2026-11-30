@@ -153,6 +153,9 @@ class FakeImmich(object):
             for asset_id in asset_ids:
                 self.assets[asset_id]['isFavorite'] = is_favorite
 
+    def copy_asset(self, source_id, target_id):
+        self.requests.append(('copy_asset', source_id, target_id))
+
     def refresh_metadata(self, asset_ids):
         self.requests.append(('refresh_metadata', sorted(asset_ids)))
 
@@ -2023,3 +2026,35 @@ def test_formats_exiftool_cannot_write_are_not_touched_unless_switched_on(librar
     immich.add_album('Trip', ['clip.webm'])
     run_batch(immich)
     assert not os.path.exists(path + '.xmp') and find_file(library, 'clip.webm') == path
+
+
+def test_shared_links_and_stack_are_carried_over_to_the_new_asset_of_a_moved_file(library, immich):
+    create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    old = immich.asset_for('a.jpg')['id']
+    configure(carry_over_links='yes')
+    immich.add_album('Trip', ['a.jpg'])
+
+    run_batch(immich)       # the album moves the file
+    immich.scan()
+    run_batch(immich)       # the new asset
+    new = immich.asset_for('a.jpg')['id']
+
+    copies = [r for r in immich.requests if r[0] == 'copy_asset']
+    assert copies == [('copy_asset', old, new)]
+    assert not Immich().db.get('pending_moves')
+    immich.requests.clear()
+    run_batch(immich)
+    assert not [r for r in immich.requests if r[0] == 'copy_asset']
+
+
+def test_nothing_is_copied_unless_switched_on(library, immich):
+    create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    immich.add_album('Trip', ['a.jpg'])
+    run_batch(immich)
+    immich.scan()
+    run_batch(immich)
+    assert not [r for r in immich.requests if r[0] == 'copy_asset']

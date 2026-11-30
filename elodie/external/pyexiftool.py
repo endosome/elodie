@@ -533,6 +533,9 @@ class ExifTool(object, metaclass=Singleton):
                             "an iterable of strings")
                 
         params = [u'-E']
+        if any(tag.endswith('RegionInfo') for tag in tags):
+            # Structures are written with their own syntax
+            params.append(u'-struct')
         params_utf8 = []
         for tag, value in tags.items():
             if isinstance(value, (list, tuple)):

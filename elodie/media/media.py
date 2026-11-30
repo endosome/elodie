@@ -427,6 +427,58 @@ class Media(Base):
         self.reset_cache()
         return status
 
+    region_info_key = 'XMP-mwg-rs:RegionInfo'
+
+    def get_region_info(self):
+        """The face regions of the file (MWG RegionInfo).
+
+        :returns: tuple of (width, height of AppliedToDimensions or None,
+            list of region dicts), the list is empty if there are none
+        """
+        if not self.is_valid():
+            return None, []
+        data = ExifTool().execute_json(
+            '-struct', '-XMP-mwg-rs:RegionInfo', self.source)[0]
+        info = data.get('XMP:RegionInfo')
+        if not isinstance(info, dict):
+            return None, []
+        dimensions = info.get('AppliedToDimensions') or {}
+        listed = info.get('RegionList') or []
+        if isinstance(listed, dict):
+            listed = [listed]
+        size = None
+        if dimensions.get('W') and dimensions.get('H'):
+            size = (int(dimensions['W']), int(dimensions['H']))
+        return size, listed
+
+    def get_image_size(self):
+        """The width and height of the image as it is stored.
+
+        :returns: tuple or None
+        """
+        attributes = self.get_exiftool_attributes() or {}
+        width = attributes.get('File:ImageWidth')
+        height = attributes.get('File:ImageHeight')
+        if isinstance(width, int) and isinstance(height, int):
+            return width, height
+        return None
+
+    def get_orientation(self):
+        """The EXIF orientation, 1 if there is none."""
+        value = (self.get_exiftool_attributes() or {}).get('EXIF:Orientation')
+        return value if isinstance(value, int) and 1 <= value <= 8 else 1
+
+    def set_region_info(self, argument):
+        """Set the face regions to a structure in ExifTool's syntax, an
+        empty one removes them."""
+        if not self.is_valid():
+            return None
+        if self.skip_write('set_region_info', (argument,)):
+            return True
+        status = self.__set_tags({self.region_info_key: argument})
+        self.reset_cache()
+        return status
+
     def get_archived(self):
         """Whether the photo is archived in Immich (XMP-elodie:Archived)."""
         if not self.is_valid():

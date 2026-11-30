@@ -21,6 +21,7 @@ from elodie.filesystem import FileSystem
 from elodie.media.photo import Photo
 from elodie.media.video import Video
 from elodie.plugins.immich import immich as immich_module
+from elodie.plugins.immich import regions as regions_module
 from elodie.plugins.immich.immich import (
     Immich, ImmichApiClient, ImmichError, get_album_names, merge_states)
 
@@ -153,6 +154,10 @@ class FakeImmich(object):
         self.requests.append(('set_live_photo_video', asset_id, video_id))
         if not constants.dry_run:
             self.assets[asset_id]['livePhotoVideoId'] = video_id
+
+    def get_faces(self, asset_id):
+        self.requests.append(('get_faces', asset_id))
+        return [dict(f) for f in self.assets[asset_id].get('faces', [])]
 
     def set_archived(self, asset_ids, archived):
         self.requests.append(('set_archived', sorted(asset_ids), archived))
@@ -1554,3 +1559,82 @@ def test_names_in_the_file_which_immich_lacks_are_no_change_in_immich(library, i
     assert run_batch(immich) == (True, 0)
     assert run_batch(immich) == (True, 0)
     assert Photo(find_file(library, 'a.jpg')).get_people() == ['Ann']
+
+
+def face(name, x1, y1, x2, y2, width=1000, height=800, hidden=False):
+    return {'imageWidth': width, 'imageHeight': height, 'boundingBoxX1': x1, 'boundingBoxY1': y1,
+            'boundingBoxX2': x2, 'boundingBoxY2': y2,
+            'person': {'id': 'p-' + name, 'name': name, 'isHidden': hidden} if name is not None else None}
+
+
+def faces_of(immich, name, *faces):
+    asset = immich.asset_for(name)
+    asset['faces'] = list(faces)
+    asset['people'] = [dict(f['person']) for f in faces if f['person']]
+
+
+def region_names(path):
+    size, listed = Photo(path).get_region_info()
+    return size, sorted((r.get('Name'), r.get('Description')) for r in listed)
+
+
+def test_faces_become_regions_in_the_stored_image(library, immich):
+    path = create_photo(library, 'a.jpg')
+    ExifTool().set_tags({'EXIF:Orientation': 6}, path)
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes')
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240), face('Bob', 600, 400, 800, 560, hidden=True),
+             face(None, 0, 0, 10, 10))
+
+    run_batch(immich)
+
+    photo = Photo(find_file(library, 'a.jpg'))
+    size, listed = photo.get_region_info()
+    assert size == photo.get_image_size()
+    assert [r['Name'] for r in listed] == ['Ann']
+    area = listed[0]['Area']
+    from elodie.tests.plugins.immich.regions_test import immich_orient
+    assert immich_orient(*[float(area[k]) for k in 'XYWH'], 6) == pytest.approx((0.2, 0.2, 0.2, 0.2), abs=1e-5)
+    assert photo.get_people() == ['Ann']
+    # Nothing changed: the faces are not fetched again
+    immich.requests.clear()
+    run_batch(immich)
+    assert not [r for r in immich.requests if r[0] == 'get_faces']
+
+
+def test_regions_of_other_programs_stay_and_a_removed_person_loses_its_region(library, immich):
+    path = create_photo(library, 'a.jpg')
+    size = Photo(path).get_image_size()
+    foreign = {'Name': 'Carl', 'Type': 'Face', 'Area': {'X': 0.5, 'Y': 0.5, 'W': 0.1, 'H': 0.1, 'Unit': 'normalized'}}
+    ExifTool().set_tags({'XMP-mwg-rs:RegionInfo': regions_module.struct_argument([foreign], *size)}, path)
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes')
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240))
+    run_batch(immich)
+    assert region_names(find_file(library, 'a.jpg'))[1] == [('Ann', 'elodie-immich'), ('Carl', None)]
+
+    faces_of(immich, 'a.jpg')
+    run_batch(immich)
+    assert region_names(find_file(library, 'a.jpg'))[1] == [('Carl', None)]
+    assert Photo(find_file(library, 'a.jpg')).get_people() == []
+
+
+def test_regions_are_left_alone_when_another_program_wrote_them_for_another_size(library, immich):
+    path = create_photo(library, 'a.jpg')
+    size = Photo(path).get_image_size()
+    foreign = {'Name': 'Carl', 'Type': 'Face', 'Area': {'X': 0.5, 'Y': 0.5, 'W': 0.1, 'H': 0.1, 'Unit': 'normalized'}}
+    ExifTool().set_tags({'XMP-mwg-rs:RegionInfo': regions_module.struct_argument([foreign], size[0] * 2, size[1] * 2)}, path)
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes')
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240))
+
+    run_batch(immich)
+
+    found = find_file(library, 'a.jpg')
+    assert region_names(found) == ((size[0] * 2, size[1] * 2), [('Carl', None)])
+    assert Photo(found).get_people() == ['Ann']
+
+
+def test_sync_faces_needs_sync_people(library, immich):
+    configure(sync_faces='yes')
+    assert 'sync_faces needs sync_people' in Immich().check_config()

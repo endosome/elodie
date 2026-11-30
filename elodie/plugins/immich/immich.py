@@ -27,6 +27,7 @@ from elodie import constants
 from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
 from elodie.plugins.immich import inbox
+from elodie.plugins.immich import regions
 from elodie.media.base import Base
 from elodie.media.photo import Photo
 from elodie.media.video import Video
@@ -251,6 +252,11 @@ class ImmichApiClient(object):
         self._request('PUT', '/assets/%s' % asset_id,
                       json={'livePhotoVideoId': video_id})
 
+    def get_faces(self, asset_id):
+        """The faces of an asset with their people and boxes. Needs the
+        permission face.read."""
+        return self._request('GET', '/faces', params={'id': asset_id}) or []
+
     def set_archived(self, asset_ids, archived):
         """Archive assets or show them in the timeline again."""
         if constants.dry_run:
@@ -308,6 +314,10 @@ class Immich(PluginBase):
         yes to store the names of the people Immich knows in the photos
         (XMP-iptcExt:PersonInImage), 'no' by default. Names other programs
         wrote are kept. Needs the permission person.read.
+    sync_faces:
+        yes to also store the boxes of the faces as MWG regions
+        (XMP-mwg-rs:RegionInfo), with sync_people, 'no' by default. Regions
+        of other programs are kept. Needs the permission face.read.
     sync_archive:
         yes to store which photos are archived in Immich (XMP-elodie:Archived)
         and to archive new photos which have the mark, 'no' by default.
@@ -362,6 +372,7 @@ class Immich(PluginBase):
         self.sidecar_inbox = self._flag(config.get('sidecar_inbox'))
         self.sync_people = self._flag(config.get('sync_people'))
         self.sync_archive = self._flag(config.get('sync_archive'))
+        self.sync_faces = self._flag(config.get('sync_faces'))
         self.sync_keywords = self._flag(config.get('sync_keywords'))
         self.sidecar_owner = config.get('sidecar_owner')
         self.client = None
@@ -380,6 +391,8 @@ class Immich(PluginBase):
         fields = ['albums', 'favorite']
         if self.sync_people:
             fields.append('people')
+        if self.sync_faces:
+            fields.append('faces')
         if self.sync_archive:
             fields.append('archived')
         if self.sync_keywords:
@@ -412,6 +425,8 @@ class Immich(PluginBase):
         except ValueError:
             errors.append('max_writes_per_run must be a number, 0 for no '
                           'limit')
+        if self.sync_faces and not self.sync_people:
+            errors.append('sync_faces needs sync_people')
         if self.sidecar_inbox and self.owner_uid() is None:
             errors.append('sidecar_owner must be a user name or number '
                           'with sidecar_inbox')
@@ -699,6 +714,9 @@ class Sync(object):
         self.album_removals = {}
         self.favorites = {True: set(), False: set()}
         self.archived = {True: set(), False: set()}
+        # asset ID -> (regions of the plugin to write, size of the image)
+        self.face_regions = {}
+        self.current_asset_id = None
         # States to save once the changes are applied in Immich
         self.pending = {}
         # Album name -> IDs of the albums with the name, the oldest first
@@ -1041,6 +1059,10 @@ class Sync(object):
                     if t.startswith(PEOPLE_TREE + '/')]
             merged['keywords'] = keyword_trees(merged['albums'], people, kept)
             immich_state['keywords'] = merged['keywords']
+        if 'faces' in self.fields:
+            merged['faces'] = self.plan_faces(asset_id, path, media,
+                                              file_state, immich_state)
+            immich_state['faces'] = merged['faces']
         new_path = path
         if merged != file_state and writable:
             limit = int(self.plugin.max_writes_per_run)
@@ -1051,6 +1073,7 @@ class Sync(object):
             self.writes += 1
             if media is None:
                 media = Base.get_class_by_file(path, self.subclasses)
+            self.current_asset_id = asset_id
             new_path = self.write_file_state(media, path, file_state, merged)
             if new_path is None:
                 self.counts['errors'] += 1
@@ -1122,7 +1145,54 @@ class Sync(object):
         if 'keywords' in self.fields:
             state['keywords'] = sorted(
                 t for t in media.get_tag_paths() if is_own_tree_tag(t))
+        if 'faces' in self.fields:
+            state['faces'] = sorted({
+                r['Name'] for r in media.get_region_info()[1]
+                if r.get('Description') == regions.MARKER and r.get('Name')})
         return state
+
+    def plan_faces(self, asset_id, path, media, file_state, immich_state):
+        """The names of the faces whose regions the file should have. The
+        faces of an asset are only fetched when its people differ from the
+        names the plugin wrote regions for.
+
+        :returns: sorted list of names, the file's if nothing is to change
+        """
+        current = file_state['faces']
+        wanted = sorted(set(immich_state['people']))
+        if wanted == current:
+            return current
+        if media is None:
+            media = Base.get_class_by_file(path, self.subclasses)
+        if media is None or isinstance(media, Video):
+            # No standard stores regions of videos
+            return current
+        size = media.get_image_size()
+        stored_size, existing = media.get_region_info()
+        if size is None or any(
+                not regions.can_preserve(r) for r in existing
+                if r.get('Description') != regions.MARKER):
+            self.log('The regions of {} cannot be extended'.format(path))
+            return current
+        if (stored_size is not None and stored_size != size and
+                any(r.get('Description') != regions.MARKER
+                    for r in existing)):
+            # The regions of the other program are not for this image
+            self.log('The regions of {} are for another size of the image'
+                     .format(path))
+            return current
+        orientation = media.get_orientation()
+        ours = []
+        for face in self.client.get_faces(asset_id):
+            person = face.get('person') or {}
+            name = person.get('name')
+            if (not name or person.get('isHidden') or '\n' in name or
+                    '\r' in name or not name.strip()):
+                continue
+            ours.append(regions.face_to_region(face, name.strip(),
+                                               orientation))
+        self.face_regions[asset_id] = (ours, size)
+        return sorted({r['Name'] for r in ours})
 
     def write_file_state(self, media, path, file_state, merged):
         """Write the merged state to the file and organize it.
@@ -1195,7 +1265,7 @@ class Sync(object):
         db.add_hash(db.checksum(path), path)
         db.update_hash_db(periodically=True)
 
-    def write_state_of_media(self, media, merged, changed):
+    def write_state_of_media(self, media, merged, changed, with_faces=True):
         """Write the changed fields of the state with one write."""
         media.batch_writes()
         try:
@@ -1210,6 +1280,11 @@ class Sync(object):
                 media.set_people(merged['people'])
             if 'archived' in changed:
                 media.set_archived(merged['archived'])
+            if 'faces' in changed and with_faces:
+                ours, size = self.face_regions.pop(self.current_asset_id)
+                existing = media.get_region_info()[1]
+                media.set_region_info(regions.struct_argument(
+                    regions.merge_regions(existing, ours), *size))
             if 'keywords' in changed:
                 # What the file has besides the plugin's trees stays, and
                 #  Immich reads only one of the three tag fields, so the tags
@@ -1227,7 +1302,7 @@ class Sync(object):
         media = Base.get_class_by_file(video, self.subclasses)
         if not media:
             return
-        self.write_state_of_media(media, merged, changed)
+        self.write_state_of_media(media, merged, changed, with_faces=False)
 
     def move_video(self, video, photo_path):
         """Move the video of a Live Photo next to its photo which moved."""

@@ -131,6 +131,31 @@ def _fscodec(encoding=None):
 
 fsencode = _fscodec()
 
+def escape_value(value):
+    """Escape a value to write it with ExifTool's ``-E`` option.
+
+    The arguments of a command are sent to ExifTool one per line, so a line
+    break in a value would start another argument, i.e. ``-XMP:Title=x`` or
+    ``-execute``. ``-E`` makes ExifTool decode HTML entities in the values it
+    writes, which lets a value keep its line breaks.
+    """
+    value = str(value).replace('\x00', '')
+    for char, entity in (('&', '&amp;'), ('<', '&lt;'), ('>', '&gt;'),
+                         ('\n', '&#xA;'), ('\r', '&#xD;')):
+        value = value.replace(char, entity)
+    return value
+
+
+def check_file_name(filename):
+    """A file name with a line break would be sent as two arguments."""
+    if isinstance(filename, bytes):
+        has_break = b'\n' in filename or b'\r' in filename
+    else:
+        has_break = '\n' in filename or '\r' in filename
+    if has_break:
+        raise ValueError('A file name must not contain a line break')
+
+
 #string helper
 def strip_nl (s):
     return ' '.join(s.splitlines())
@@ -507,11 +532,13 @@ class ExifTool(object, metaclass=Singleton):
             raise TypeError("The argument 'filenames' must be "
                             "an iterable of strings")
                 
-        params = []
+        params = [u'-E']
         params_utf8 = []
         for tag, value in tags.items():
-            params.append(u'-%s=%s' % (tag, value))
-            
+            params.append(u'-%s=%s' % (tag, escape_value(value)))
+
+        for filename in filenames:
+            check_file_name(filename)
         params.extend(filenames)
         params_utf8 = [x.encode('utf-8') for x in params]
         return self.execute(*params_utf8)
@@ -553,15 +580,18 @@ class ExifTool(object, metaclass=Singleton):
             raise TypeError("The argument 'filenames' must be "
                             "an iterable of strings")
                 
-        params = []    
-            
+        params = [u'-E']
+
         kw_operation = {KW_REPLACE:"-%s=%s",
                         KW_ADD:"-%s+=%s",
                         KW_REMOVE:"-%s-=%s"}[mode]
 
-        kw_params = [ kw_operation % (KW_TAGNAME, w)  for w in keywords ]
-        
-        params.extend(kw_params)            
+        kw_params = [kw_operation % (KW_TAGNAME, escape_value(w))
+                     for w in keywords]
+
+        params.extend(kw_params)
+        for filename in filenames:
+            check_file_name(filename)
         params.extend(filenames)
         logging.debug (params)
         return self.execute(*params)

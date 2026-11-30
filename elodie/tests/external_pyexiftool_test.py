@@ -191,3 +191,31 @@ def test_exiftool_exits_when_elodie_is_killed():
         os.kill(pid, signal.SIGKILL)
 
     assert not running, 'ExifTool still runs 10 s after elodie was killed'
+
+
+@pytest.mark.parametrize('value', [
+    'plain',
+    'two\nlines',
+    'x\n-XMP:Title=pwned',
+    'x\r\n-execute\r\n-XMP:Title=pwned',
+    'a & b <i>c</i> &amp; &#xA; &lt;',
+    '# not a comment\n#nor this',
+    'Zażółć gęślą jaźń\n日本語',
+])
+def test_set_tags_keeps_a_value_with_line_breaks_in_one_tag(tmp_path, value):
+    # The arguments are sent one per line, a line break in a value must not
+    #  start another argument.
+    path = str(tmp_path / 'photo.jpg')
+    shutil.copy2(helper.get_file('with-album.jpg'), path)
+    et = ExifTool()
+    result = et.set_tags({'XMP-dc:Description': value}, path)
+    assert b'1 image files updated' in result, result
+    data = et.execute_json('-XMP-dc:Description', '-XMP:Title', path)[0]
+    assert data['XMP:Description'] == value
+    assert 'XMP:Title' not in data
+
+
+def test_set_tags_refuses_a_file_name_with_a_line_break(tmp_path):
+    with pytest.raises(ValueError):
+        ExifTool().set_tags({'XMP-dc:Description': 'x'},
+                            str(tmp_path / 'a\nb.jpg'))

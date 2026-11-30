@@ -31,7 +31,7 @@ external_library_path=/path/to/your/library/in/immich
 ```
 
 * **api_url**: The API URL of Immich, it ends with `/api`.
-* **api_key**: An [API key](https://docs.immich.app/features/command-line-interface#obtain-the-api-key) of the Immich user who owns the external library. It needs these permissions: `album.read`, `album.create`, `albumAsset.create`, `albumAsset.delete`, `asset.read`, `asset.update` and `user.read`.
+* **api_key**: An [API key](https://docs.immich.app/features/command-line-interface#obtain-the-api-key) of the Immich user who owns the external library. It needs these permissions: `album.read`, `album.create`, `albumAsset.create`, `albumAsset.delete`, `asset.read`, `asset.update` and `user.read`. With `sidecar_inbox` it also needs `job.create`.
 * **external_library_path**: The folder of your Elodie library as Immich sees it, the import path of the external library.
 * **elodie_library_path** (optional): The folder of your Elodie library as Elodie sees it. It's only needed when it differs from `external_library_path`, i.e. when Immich runs in Docker or on another computer. For example `external_library_path=/mnt/photos` and `elodie_library_path=/home/me/photos`.
 * **timeout** (optional): Seconds to wait for a response of Immich, 30 by default.
@@ -80,9 +80,24 @@ A favorite in Immich is a rating of 5 in the photo (`XMP:Rating`). Removing the 
 
 Immich shows an Apple Live Photo as its photo and hides its video. The video gets the albums and the favorite of its photo and moves with it to the folder of an album, like `./elodie.py update` does. After a Live Photo was moved, Immich sometimes links the photo to its old video which is offline then, and the photo plays no video. The next run links it to the moved video again.
 
+### Edits made in Immich (the sidecar inbox)
+
+Immich writes an edit of a description, position, date or tag list to `<file>.xmp` next to the original, with only the edited properties. On a library Immich can only read, that write fails and Immich takes the edit back within seconds. With `sidecar_inbox=yes` the plugin takes these sidecars as an inbox, which only works when Immich may create `.xmp` files in the library folders (and nothing else, see below):
+
+1. The sidecar is renamed to `<file>.xmp.elodie-inbox`, so an edit arriving meanwhile starts a new sidecar.
+2. The values before and after are recorded in `plugins/immich.json.journal` in Elodie's application directory, one JSON object per line, so a mistaken edit can be undone.
+3. The values are written to the photo or video in one ExifTool call and read back. The description goes to `XMP:Description` and `ImageDescription` (`QuickTime:Description` for videos), the position to the EXIF GPS tags (XMP and `QuickTime:GPSCoordinates` for videos), the date to `DateTimeOriginal` and `CreateDate` with the UTC offset (`QuickTime:CreationDate` for videos), the tags to `TagsList`, `HierarchicalSubject` and `Subject`. `ModifyDate` is not changed.
+4. The sidecar is deleted and Immich is asked to read the file again.
+
+The file wins: there is no merge. The tags `Albums/...` and `People/...` belong to the plugin, they are kept as they are in the file and never taken from Immich. Ratings in a sidecar are ignored.
+
+A sidecar is treated as untrusted. It is only taken when it is a regular file with one link, owned by `sidecar_owner`, smaller than 64 KB, and holds only the tags Immich writes. Anything else, or a file ExifTool cannot write (i.e. MKV), stays where it is, Immich keeps using it, and the plugin reports it once. The files are not moved when their date or position changes.
+
+For Immich to create the sidecars without being able to change the photos, the folders must be owned by the user of Elodie, have the sticky bit and give the Immich user `rwx` through an access ACL entry, without a default entry. Then it can create, rewrite and delete its own `.xmp` files, and cannot append to, truncate, rename or delete an original. In Docker, mount the library writable for Immich and consider an AppArmor profile which only allows `.xmp` files. Without the sticky bit, Immich can delete originals when it empties its trash.
+
 ## Limitations
 
-* Only albums and favorites are synced. Immich reads descriptions, locations and dates from the photos when it scans them.
+* Albums and favorites are synced by the plugin. Immich reads descriptions, locations and dates from the photos when it scans them, and edits made in Immich reach the photos through the sidecar inbox only.
 * Some formats can't store albums and favorites, i.e. MKV and WebM videos which ExifTool can't change. Their albums and favorites are only kept in Immich.
 * When you change the album of a photo with Elodie before a run synced a change made in Immich, the change made in Immich is lost. Run `./elodie.py batch` before updating photos with Elodie.
 * Only your photos and videos in the external library are synced, not the ones uploaded to Immich or the ones of a partner who shares theirs with you.

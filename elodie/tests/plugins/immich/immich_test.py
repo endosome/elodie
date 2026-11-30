@@ -55,6 +55,9 @@ class FakeImmich(object):
         found = set()
         for dirname, dirnames, filenames in os.walk(self.library):
             for filename in filenames:
+                if filename.endswith(('.xmp', '.elodie-inbox')):
+                    # Sidecars are no assets
+                    continue
                 relative = os.path.relpath(os.path.join(dirname, filename), self.library)
                 path = EXTERNAL_LIBRARY_PATH + '/' + relative.replace(os.sep, '/')
                 found.add(path)
@@ -141,6 +144,9 @@ class FakeImmich(object):
         if not constants.dry_run:
             for asset_id in asset_ids:
                 self.assets[asset_id]['isFavorite'] = is_favorite
+
+    def refresh_metadata(self, asset_ids):
+        self.requests.append(('refresh_metadata', sorted(asset_ids)))
 
     def set_live_photo_video(self, asset_id, video_id):
         self.requests.append(('set_live_photo_video', asset_id, video_id))
@@ -1270,3 +1276,135 @@ def test_max_writes_per_run_spreads_the_writes_over_runs(library, immich):
 
     assert first == (True, 2) and sorted(favorites) == [False, True, True]
     assert second == (True, 1) and after == [True, True, True]
+
+
+# The inbox of edits made in Immich
+def enable_inbox(owner=None):
+    with open('%s/config.ini' % constants.application_directory(), 'a') as f:
+        f.write('sidecar_inbox=yes\nsidecar_owner=%s\n' % (owner if owner is not None else os.getuid()))
+    if hasattr(load_config, 'config'):
+        del load_config.config
+
+
+def make_sidecar(path, **tags):
+    from elodie.external.pyexiftool import ExifTool
+    sidecar = path + '.xmp'
+    open(sidecar, 'w').close()
+    args = ['-overwrite_original']
+    for tag, value in tags.items():
+        args.append('-%s^=%s' % (tag, value))
+    ExifTool().execute(*[a.encode() for a in args + [sidecar]])
+    return sidecar
+
+
+def test_edits_of_immich_in_a_sidecar_are_written_to_the_file(library, immich):
+    path = create_photo(library, 'a.jpg', album='Summer')
+    create_photo(library, 'b.jpg')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    sidecar = make_sidecar(path, Description='A beach', GPSLatitude=-33.8688, GPSLongitude=151.2093,
+                           DateTimeOriginal='2025-01-02T08:15:00.000+01:00')
+
+    result = run_batch(immich)
+
+    assert result[0] is True
+    assert not os.path.exists(sidecar) and not os.path.exists(sidecar + '.elodie-inbox')
+    photo = Photo(find_file(library, 'a.jpg'))
+    assert photo.get_description() == 'A beach'
+    assert tuple(photo.get_date_taken())[:6] == (2025, 1, 2, 8, 15, 0)
+    assert photo.get_coordinate('latitude') == pytest.approx(-33.8688, abs=1e-4)
+    assert ('refresh_metadata', [immich.asset_for('a.jpg')['id']]) in immich.requests
+    # The album stays, and the second run has nothing to do
+    assert file_state(library, 'a.jpg')[0] == ['Summer']
+    immich.requests.clear()
+    assert run_batch(immich)[1] == 0
+    assert not [r for r in immich.requests if r[0] == 'refresh_metadata']
+    journal = open(Immich().db.db_file + '.journal').read().splitlines()
+    assert len(journal) == 1 and 'A beach' in journal[0]
+
+
+def test_the_inbox_is_off_by_default(library, immich):
+    path = create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    sidecar = make_sidecar(path, Description='A beach')
+    run_batch(immich)
+    assert os.path.exists(sidecar)
+    assert Photo(find_file(library, 'a.jpg')).get_description() is None
+
+
+def test_the_inbox_needs_the_owner_of_the_sidecars(library, immich):
+    with open('%s/config.ini' % constants.application_directory(), 'a') as f:
+        f.write('sidecar_inbox=yes\n')
+    if hasattr(load_config, 'config'):
+        del load_config.config
+    assert 'sidecar_owner must be a user name or number with sidecar_inbox' in Immich().check_config()
+
+
+def test_a_sidecar_which_is_not_taken_stays_and_is_reported_once(library, immich):
+    path = create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    sidecar = make_sidecar(path, Description='x', Creator='someone else')
+
+    with mock.patch.object(Immich, 'display') as first:
+        run_batch(immich)
+    with mock.patch.object(Immich, 'display') as second:
+        run_batch(immich)
+
+    assert os.path.exists(sidecar)
+    assert [c for c in first.call_args_list if 'is not taken' in c[0][0]]
+    assert not [c for c in second.call_args_list if 'is not taken' in c[0][0]]
+    assert Photo(find_file(library, 'a.jpg')).get_description() is None
+
+
+def test_a_sidecar_of_another_user_is_not_taken(library, immich):
+    path = create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox(owner=os.getuid() + 1)
+    sidecar = make_sidecar(path, Description='x')
+    with mock.patch.object(Immich, 'display') as display:
+        run_batch(immich)
+    assert os.path.exists(sidecar)
+    assert [c for c in display.call_args_list if 'owned by user' in c[0][0]]
+
+
+def test_the_inbox_respects_max_writes_per_run_and_dry_run(library, immich):
+    paths = [create_photo(library, '%d.jpg' % i) for i in range(3)]
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    with open('%s/config.ini' % constants.application_directory(), 'a') as f:
+        f.write('max_writes_per_run=2\n')
+    if hasattr(load_config, 'config'):
+        del load_config.config
+    sidecars = [make_sidecar(p, Description='d') for p in paths]
+
+    constants.dry_run = True
+    try:
+        run_batch(immich)
+    finally:
+        constants.dry_run = False
+    assert all(os.path.exists(s) for s in sidecars)
+
+    run_batch(immich)
+    assert sorted(os.path.exists(s) for s in sidecars) == [False, False, True]
+    run_batch(immich)
+    assert not any(os.path.exists(s) for s in sidecars)
+
+
+def test_a_sidecar_left_under_the_working_name_is_taken_again(library, immich):
+    path = create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    sidecar = make_sidecar(path, Description='x')
+    os.rename(sidecar, sidecar + '.elodie-inbox')
+
+    run_batch(immich)
+
+    assert Photo(find_file(library, 'a.jpg')).get_description() == 'x'
+    assert not os.path.exists(sidecar + '.elodie-inbox')

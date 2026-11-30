@@ -535,7 +535,14 @@ class ExifTool(object, metaclass=Singleton):
         params = [u'-E']
         params_utf8 = []
         for tag, value in tags.items():
-            params.append(u'-%s=%s' % (tag, escape_value(value)))
+            if isinstance(value, (list, tuple)):
+                # A list tag: the empty assignment removes the old items, each
+                #  further one adds an item
+                params.append(u'-%s=' % tag)
+                for item in value:
+                    params.append(u'-%s=%s' % (tag, escape_value(item)))
+            else:
+                params.append(u'-%s=%s' % (tag, escape_value(value)))
 
         for filename in filenames:
             check_file_name(filename)

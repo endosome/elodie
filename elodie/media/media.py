@@ -397,6 +397,48 @@ class Media(Base):
         """Tags written with the position besides the first key."""
         return {}
 
+    #: The tag lists of Immich's tags: digiKam's, which Immich reads first,
+    #: Lightroom's hierarchy and the flat keywords.
+    tag_list_key = 'XMP:TagsList'
+
+    def get_tag_paths(self):
+        """Get the tags of the file as paths like "Trips/Sydney", from the
+        list Immich reads first.
+
+        :returns: list of str, empty if there are none
+        """
+        if not self.is_valid():
+            return []
+        attributes = self.get_exiftool_attributes() or {}
+        value = attributes.get(self.tag_list_key)
+        if value is None:
+            return []
+        return [str(v) for v in (value if isinstance(value, list)
+                                 else [value])]
+
+    def set_tag_paths(self, tags):
+        """Set the tags of the file in the three tag fields.
+
+        :param list tags: Paths like "Trips/Sydney".
+        :returns: bool
+        """
+        if not self.is_valid():
+            return None
+        flat = []
+        for tag in tags:
+            for part in tag.split('/'):
+                if part and part not in flat:
+                    flat.append(part)
+        if self.skip_write('set_tag_paths', (tuple(tags),), tags=list(tags)):
+            return True
+        status = self.__set_tags({
+            self.tag_list_key: list(tags),
+            'XMP:HierarchicalSubject': [t.replace('/', '|') for t in tags],
+            'XMP:Subject': flat,
+        })
+        self.reset_cache()
+        return status
+
     def set_original_name(self, name=None):
         """Sets the original name EXIF tag if not already set.
 

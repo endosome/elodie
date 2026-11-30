@@ -18,6 +18,7 @@ Requires Immich 3.2 or later.
 """
 
 import os
+import pwd
 import time
 
 import requests
@@ -25,6 +26,7 @@ import requests
 from elodie import constants
 from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
+from elodie.plugins.immich import inbox
 from elodie.media.base import Base
 from elodie.media.photo import Photo
 from elodie.media.video import Video
@@ -226,6 +228,20 @@ class ImmichApiClient(object):
                 'isFavorite': is_favorite,
             })
 
+    def refresh_metadata(self, asset_ids):
+        """Ask Immich to read the metadata of assets from their files again.
+        Needs the permission job.create."""
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would refresh the metadata of {} '
+                  'assets'.format(len(asset_ids)))
+            return
+        asset_ids = sorted(asset_ids)
+        for start in range(0, len(asset_ids), self.CHUNK_SIZE):
+            self._request('POST', '/assets/jobs', json={
+                'assetIds': asset_ids[start:start + self.CHUNK_SIZE],
+                'name': 'refresh-metadata',
+            })
+
     def set_live_photo_video(self, asset_id, video_id):
         """Link the photo of a Live Photo to its video."""
         if constants.dry_run:
@@ -272,6 +288,13 @@ class Immich(PluginBase):
         is different, i.e. when Immich runs on another computer.
     timeout:
         Seconds to wait for a response of Immich, 30 by default.
+    sidecar_inbox:
+        yes to take the edits Immich writes to <file>.xmp (description,
+        position, date, tags) into the files, 'no' by default. Immich needs to
+        be able to create these files, see the Readme.
+    sidecar_owner:
+        The user (name or number) Immich runs as, whose sidecars are taken.
+        Required with sidecar_inbox.
     max_writes_per_run:
         Most files one run writes, 0 (the default) for no limit. The files
         left are written by the next runs, so a large change is spread over
@@ -310,6 +333,9 @@ class Immich(PluginBase):
             config.get('elodie_library_path')) or self.external_library_path
         self.timeout = config.get('timeout', '30')
         self.max_writes_per_run = config.get('max_writes_per_run', '0')
+        self.sidecar_inbox = str(config.get('sidecar_inbox', 'no')).lower() \
+            in ('yes', 'true', '1', 'on')
+        self.sidecar_owner = config.get('sidecar_owner')
         self.client = None
         if self.api_url and self.api_key and not self.check_config():
             self.client = ImmichApiClient(
@@ -342,11 +368,27 @@ class Immich(PluginBase):
         except ValueError:
             errors.append('max_writes_per_run must be a number, 0 for no '
                           'limit')
+        if self.sidecar_inbox and self.owner_uid() is None:
+            errors.append('sidecar_owner must be a user name or number '
+                          'with sidecar_inbox')
         if (self.elodie_library_path and
                 not os.path.isdir(self.elodie_library_path)):
             errors.append('The Elodie library {} does not exist'.format(
                 self.elodie_library_path))
         return errors
+
+    def owner_uid(self):
+        """The number of the user of sidecar_owner, None if it is not set or
+        unknown."""
+        owner = self.sidecar_owner
+        if not owner:
+            return None
+        if str(owner).isdigit():
+            return int(owner)
+        try:
+            return pwd.getpwnam(owner).pw_uid
+        except KeyError:
+            return None
 
     def before(self, file_path, destination_folder):
         pass
@@ -559,7 +601,7 @@ class Sync(object):
         self.album_ids = {}
         self.counts = {'assets': 0, 'files_changed': 0, 'files_moved': 0,
                        'immich_changed': 0, 'skipped': 0, 'errors': 0,
-                       'deferred': 0}
+                       'deferred': 0, 'inbox': 0}
 
     def log(self, message):
         self.plugin.log(message)
@@ -609,6 +651,9 @@ class Sync(object):
         self.log('{} assets and {} albums in Immich'.format(
             len(assets), len(self.album_ids)))
 
+        if self.plugin.sidecar_inbox:
+            self.process_inbox(assets)
+
         last_save = time.time()
         by_path = sorted(assets, key=lambda i: assets[i]['originalPath'])
         for asset_id in by_path:
@@ -647,6 +692,9 @@ class Sync(object):
             'Synced {assets} assets: {files_changed} files changed, '
             '{files_moved} moved, {immich_changed} changed in Immich, '
             '{skipped} skipped, {errors} errors'.format(**self.counts))
+        if self.counts['inbox']:
+            self.plugin.display('{inbox} edits of Immich written to the '
+                                'files'.format(**self.counts))
         if self.counts['deferred']:
             self.plugin.display(
                 '{deferred} files are left for the next runs, '
@@ -654,6 +702,97 @@ class Sync(object):
                     self.plugin.max_writes_per_run, **self.counts))
         changed = self.counts['files_changed'] + self.counts['immich_changed']
         return (self.counts['errors'] == 0, changed)
+
+    def process_inbox(self, assets):
+        """Take the edits Immich wrote to sidecars into the files, see
+        elodie.plugins.immich.inbox.
+        """
+        owner_uid = self.plugin.owner_uid()
+        journal = inbox.Journal(self.plugin.db.db_file + '.journal')
+        rejected = self.plugin.db.get('inbox_rejected') or {}
+        refresh = set()
+        for asset_id in sorted(assets, key=lambda i: assets[i]['originalPath']):
+            path = self.plugin.to_elodie_path(assets[asset_id]['originalPath'])
+            sidecar = inbox.sidecar_path(path) if path else None
+            if sidecar is None or not (
+                    os.path.lexists(sidecar) or
+                    os.path.lexists(sidecar + inbox.WORKING_SUFFIX)):
+                continue
+            try:
+                if self.take_edit(path, owner_uid, journal, rejected):
+                    refresh.add(asset_id)
+            except Exception as e:
+                self.counts['errors'] += 1
+                self.plugin.display('Could not take the edit of {}: '
+                                    '{}'.format(path, e))
+        if refresh:
+            try:
+                self.client.refresh_metadata(refresh)
+            except ImmichError as e:
+                # The files are right, Immich reads them at the next scan
+                self.counts['errors'] += 1
+                self.plugin.display('Could not ask Immich to read {} files '
+                                    'again: {}'.format(len(refresh), e))
+        if not constants.dry_run:
+            self.plugin.db.set('inbox_rejected', rejected)
+
+    def take_edit(self, path, owner_uid, journal, rejected):
+        """Take the edit of one sidecar.
+
+        :returns: bool, True if the file was written
+        """
+        sidecar = inbox.sidecar_path(path)
+        if not constants.dry_run:
+            # A run which was interrupted left its sidecar under the working
+            #  name
+            inbox.give_back(sidecar + inbox.WORKING_SUFFIX, sidecar)
+        try:
+            info = os.lstat(sidecar)
+        except OSError:
+            return False
+        seen = [info.st_size, info.st_mtime_ns]
+        if rejected.get(path) == seen:
+            return False
+        limit = int(self.plugin.max_writes_per_run)
+        if limit and self.writes >= limit:
+            self.counts['deferred'] += 1
+            return False
+        media = Base.get_class_by_file(path, self.subclasses)
+        try:
+            if media is None:
+                raise inbox.InboxRejected('is next to a file which is not '
+                                          'supported')
+            if constants.dry_run:
+                edit = inbox.read_sidecar(sidecar, owner_uid)
+                print('[DRY-RUN][Immich] Would write {} of {}'.format(
+                    ', '.join(edit.fields()) or 'nothing', path))
+                return True
+            taken = inbox.take_sidecar(path, owner_uid)
+            if taken is None:
+                return False
+            edit, working = taken
+            try:
+                fields = inbox.apply_edit(media, edit, journal)
+            except Exception:
+                # The edit is not lost, it is tried again or reported
+                inbox.give_back(working, sidecar)
+                raise
+        except inbox.InboxRejected as e:
+            # The sidecar stays, Immich keeps using it. Reported once.
+            rejected[path] = seen
+            if os.path.lexists(sidecar):
+                info = os.lstat(sidecar)
+                rejected[path] = [info.st_size, info.st_mtime_ns]
+            self.plugin.display('The edit in {} is not taken: {}'.format(
+                sidecar, e))
+            return False
+        os.remove(working)
+        rejected.pop(path, None)
+        self.writes += 1
+        self.counts['inbox'] += 1
+        self.update_checksum(path)
+        self.log('Took {} of {} from Immich'.format(', '.join(fields), path))
+        return True
 
     def repair_live_photos(self, assets, user_id):
         """Link the photos of Live Photos to their video again when the video

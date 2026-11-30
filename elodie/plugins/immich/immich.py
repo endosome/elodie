@@ -434,6 +434,7 @@ class Immich(PluginBase):
         if constants.dry_run:
             return
         self.db.set('assets', state)
+        self.db.set('state_version', STATE_VERSION)
         for key in self.OBSOLETE_KEYS:
             if self.db.get(key) is not None:
                 self.db.delete(key)
@@ -452,38 +453,65 @@ def get_album_names(album):
         if name.strip()))
 
 
-def merge_states(baseline, file_state, immich_state):
-    """Merge the state of an asset in the file and in Immich.
+#: The baseline has no value for a field, i.e. an entry written before the
+#: field was synced. The field is then handled like a new asset's, it is never
+#: treated as removed on one side.
+UNKNOWN = object()
 
-    Each state is a dict of 'albums' (list of names) and 'favorite' (bool).
 
-    :param dict baseline: The state after the last run or None if the asset
-        was not synced before, i.e. a new or moved file.
-    :returns: dict of the merged state
-    """
-    file_albums = set(file_state['albums'])
-    immich_albums = set(immich_state['albums'])
-    if baseline is None:
-        # Nothing is known about earlier changes, keep all albums and the
-        #  favorite of both sides.
-        return {
-            'albums': sorted(file_albums | immich_albums),
-            'favorite': file_state['favorite'] or immich_state['favorite'],
-        }
-
-    baseline_albums = set(baseline['albums'])
+def merge_albums(baseline, file_value, immich_value):
+    """Albums are merged, a removal on either side is kept."""
+    file_albums = set(file_value)
+    immich_albums = set(immich_value)
+    if baseline is UNKNOWN:
+        # Nothing is known about earlier changes, keep all albums of both
+        #  sides.
+        return sorted(file_albums | immich_albums)
+    baseline_albums = set(baseline)
     added = (file_albums | immich_albums) - baseline_albums
     removed = ((baseline_albums - file_albums) |
                (baseline_albums - immich_albums))
-    albums = (baseline_albums - removed) | added
+    return sorted((baseline_albums - removed) | added)
 
-    # Immich wins when the favorite was changed on both sides.
-    if immich_state['favorite'] != baseline['favorite']:
-        favorite = immich_state['favorite']
-    else:
-        favorite = file_state['favorite']
 
-    return {'albums': sorted(albums), 'favorite': favorite}
+def merge_favorite(baseline, file_value, immich_value):
+    """Immich wins when the favorite was changed on both sides."""
+    if baseline is UNKNOWN:
+        return file_value or immich_value
+    if immich_value != baseline:
+        return immich_value
+    return file_value
+
+
+#: The fields of the state of an asset and how each one is merged. A new field
+#: is added here, its entries of earlier versions lack it (see UNKNOWN).
+FIELDS = {
+    'albums': merge_albums,
+    'favorite': merge_favorite,
+}
+
+#: Version of the state saved in the plugin database, for changes of the
+#: format which need a step when the state is loaded.
+STATE_VERSION = 2
+
+
+def merge_states(baseline, file_state, immich_state):
+    """Merge the state of an asset in the file and in Immich.
+
+    Each state is a dict with a value per field of FIELDS, i.e. 'albums'
+    (list of names) and 'favorite' (bool).
+
+    :param dict baseline: The state after the last run or None if the asset
+        was not synced before, i.e. a new or moved file. A field the baseline
+        lacks is unknown.
+    :returns: dict of the merged state
+    """
+    baseline = baseline or {}
+    return {
+        name: merge(baseline.get(name, UNKNOWN), file_state[name],
+                    immich_state[name])
+        for name, merge in FIELDS.items()
+    }
 
 
 def file_signature(path):
@@ -698,8 +726,11 @@ class Sync(object):
         if (baseline is not None and baseline.get('path') == path and
                 baseline.get('signature') == file_signature(path)):
             # The file did not change, it has the state of the last run
-            file_state = {'albums': baseline['albums'],
-                          'favorite': baseline['favorite']}
+            # A field the entry lacks was not synced yet: the file is taken
+            #  to agree with Immich, so that no file is read or written just
+            #  because the plugin learned a new field.
+            file_state = {name: baseline.get(name, immich_state[name])
+                          for name in FIELDS}
             writable = baseline.get('writable', True)
         else:
             if baseline is not None and not baseline.get('writable', True):

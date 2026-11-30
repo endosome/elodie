@@ -1171,3 +1171,33 @@ def test_live_photo_link_dry_run(mock_print, library, immich):
     run_batch(immich)
 
     assert old_photo['livePhotoVideoId'] == old_video['id']
+
+
+def test_state_of_the_first_version_is_kept_and_no_file_is_touched(library, immich):
+    # ~100k entries exist without a state version: loading them must not read
+    #  or write a file, only the version is added.
+    create_photo(library, 'a.jpg', album='Summer', rating=5)
+    immich.scan()
+    run_batch(immich)
+    plugin = Immich()
+    plugin.db.delete('state_version')
+    state = plugin.load_state()
+    before = {k: dict(v) for k, v in state.items()}
+
+    with mock.patch('elodie.plugins.immich.immich.Base.get_class_by_file',
+                    wraps=immich_module.Base.get_class_by_file) as get_class_by_file, \
+            mock.patch.object(immich_module.Sync, 'write_file_state') as write:
+        run_batch(immich)
+
+    assert get_class_by_file.call_count == 0
+    assert write.call_count == 0
+    assert plugin.load_state() == before
+    assert plugin.db.get('state_version') == immich_module.STATE_VERSION
+
+
+def test_a_field_missing_in_the_baseline_is_unknown_not_removed():
+    merged = immich_module.merge_states(
+        {'albums': ['A']},  # no 'favorite' key
+        {'albums': ['A'], 'favorite': True},
+        {'albums': ['A'], 'favorite': False})
+    assert merged == {'albums': ['A'], 'favorite': True}

@@ -397,6 +397,82 @@ class Media(Base):
         """Tags written with the position besides the first key."""
         return {}
 
+    people_key = 'XMP:PersonInImage'
+    archived_key = 'XMP:Archived'
+
+    def get_people(self):
+        """Get the names of the people in the photo, from
+        XMP-iptcExt:PersonInImage.
+
+        :returns: list of str
+        """
+        if not self.is_valid():
+            return []
+        value = (self.get_exiftool_attributes() or {}).get(self.people_key)
+        if value is None:
+            return []
+        return [str(v) for v in (value if isinstance(value, list) else [value])]
+
+    def set_people(self, names):
+        """Set the names of the people in the photo.
+
+        :param list names:
+        :returns: bool
+        """
+        if not self.is_valid():
+            return None
+        if self.skip_write('set_people', (tuple(names),), people=list(names)):
+            return True
+        status = self.__set_tags({self.people_key: list(names)})
+        self.reset_cache()
+        return status
+
+    def get_archived(self):
+        """Whether the photo is archived in Immich (XMP-elodie:Archived)."""
+        if not self.is_valid():
+            return False
+        value = (self.get_exiftool_attributes() or {}).get(self.archived_key)
+        return str(value).strip().lower() in ('1', 'true', 'yes')
+
+    def set_archived(self, archived):
+        """Set or remove the archived mark."""
+        if not self.is_valid():
+            return None
+        if self.skip_write('set_archived', (archived,), archived=archived):
+            return True
+        status = self.__set_tags({self.archived_key: '1' if archived else ''})
+        self.reset_cache()
+        return status
+
+    def get_seeded_tag_paths(self):
+        """The tags of the file, whichever of the three fields holds them:
+        Immich reads only the first one it finds (the TagsList, else the
+        hierarchy, else the flat keywords), so a TagsList written by the
+        plugin must hold the others too or they disappear in Immich.
+
+        :returns: list of paths like "Trips/Sydney", without duplicates
+        """
+        if not self.is_valid():
+            return []
+        attributes = self.get_exiftool_attributes() or {}
+
+        def as_list(key):
+            value = attributes.get(key)
+            if value is None:
+                return []
+            return [str(v) for v in (value if isinstance(value, list) else [value])]
+
+        paths = as_list(self.tag_list_key)
+        for hierarchy in as_list('XMP:HierarchicalSubject'):
+            path = hierarchy.replace('|', '/')
+            if path not in paths:
+                paths.append(path)
+        parts = {part for path in paths for part in path.split('/')}
+        for keyword in as_list('XMP:Subject'):
+            if keyword not in parts and keyword not in paths:
+                paths.append(keyword)
+        return paths
+
     #: The tag lists of Immich's tags: digiKam's, which Immich reads first,
     #: Lightroom's hierarchy and the flat keywords.
     tag_list_key = 'XMP:TagsList'

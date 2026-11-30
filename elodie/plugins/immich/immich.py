@@ -251,15 +251,31 @@ class ImmichApiClient(object):
         self._request('PUT', '/assets/%s' % asset_id,
                       json={'livePhotoVideoId': video_id})
 
-    def search_assets(self, search_filter):
+    def set_archived(self, asset_ids, archived):
+        """Archive assets or show them in the timeline again."""
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would set archived to {} for {} '
+                  'assets'.format(archived, len(asset_ids)))
+            return
+        asset_ids = sorted(asset_ids)
+        for start in range(0, len(asset_ids), self.CHUNK_SIZE):
+            self._request('PUT', '/assets', json={
+                'ids': asset_ids[start:start + self.CHUNK_SIZE],
+                'visibility': 'archive' if archived else 'timeline',
+            })
+
+    def search_assets(self, search_filter, with_people=False):
         """Search for assets, following all pages of the results.
 
         :param dict search_filter: A SearchFilter of the Immich API.
+        :param bool with_people: Include the people of the assets.
         :returns: generator of asset dicts
         """
         cursor = None
         while True:
             payload = {'filter': search_filter, 'size': self.PAGE_SIZE}
+            if with_people:
+                payload['withPeople'] = True
             if cursor:
                 payload['cursor'] = cursor
             assets = self._request(
@@ -288,6 +304,16 @@ class Immich(PluginBase):
         is different, i.e. when Immich runs on another computer.
     timeout:
         Seconds to wait for a response of Immich, 30 by default.
+    sync_people:
+        yes to store the names of the people Immich knows in the photos
+        (XMP-iptcExt:PersonInImage), 'no' by default. Names other programs
+        wrote are kept. Needs the permission person.read.
+    sync_archive:
+        yes to store which photos are archived in Immich (XMP-elodie:Archived)
+        and to archive new photos which have the mark, 'no' by default.
+    sync_keywords:
+        yes to store albums as the tags Albums/<name> and, with sync_people,
+        people as People/<name> in the photos' tag lists, 'no' by default.
     sidecar_inbox:
         yes to take the edits Immich writes to <file>.xmp (description,
         position, date, tags) into the files, 'no' by default. Immich needs to
@@ -333,14 +359,32 @@ class Immich(PluginBase):
             config.get('elodie_library_path')) or self.external_library_path
         self.timeout = config.get('timeout', '30')
         self.max_writes_per_run = config.get('max_writes_per_run', '0')
-        self.sidecar_inbox = str(config.get('sidecar_inbox', 'no')).lower() \
-            in ('yes', 'true', '1', 'on')
+        self.sidecar_inbox = self._flag(config.get('sidecar_inbox'))
+        self.sync_people = self._flag(config.get('sync_people'))
+        self.sync_archive = self._flag(config.get('sync_archive'))
+        self.sync_keywords = self._flag(config.get('sync_keywords'))
         self.sidecar_owner = config.get('sidecar_owner')
         self.client = None
         if self.api_url and self.api_key and not self.check_config():
             self.client = ImmichApiClient(
                 self.api_url, self.api_key, timeout=float(self.timeout))
         self.filesystem = FileSystem()
+
+    @staticmethod
+    def _flag(value):
+        return str(value or 'no').lower() in ('yes', 'true', '1', 'on')
+
+    def active_fields(self):
+        """The fields of the state which are synced, in the order they are
+        written."""
+        fields = ['albums', 'favorite']
+        if self.sync_people:
+            fields.append('people')
+        if self.sync_archive:
+            fields.append('archived')
+        if self.sync_keywords:
+            fields.append('keywords')
+        return fields
 
     @staticmethod
     def _clean_path(path):
@@ -540,12 +584,41 @@ def merge_favorite(baseline, file_value, immich_value):
     return file_value
 
 
+def merge_people(ours, file_value, immich_value):
+    """The names of Immich go to the file. A name which came from Immich and
+    is not there anymore is removed, names other programs wrote stay.
+
+    :param ours: The names which came from Immich at the last run.
+    """
+    removed = set() if ours is UNKNOWN else set(ours) - set(immich_value)
+    return sorted((set(file_value) - removed) | set(immich_value))
+
+
+def merge_archived(baseline, file_value, immich_value):
+    """Immich is the source. The mark of a file which was not synced yet
+    archives the photo in Immich."""
+    if baseline is UNKNOWN:
+        return file_value or immich_value
+    return immich_value
+
+
 #: The fields of the state of an asset and how each one is merged. A new field
-#: is added here, its entries of earlier versions lack it (see UNKNOWN).
+#: is added here, its entries of earlier versions lack it (see UNKNOWN). The
+#: tag trees ('keywords') follow from the other fields, see Sync.sync_asset.
 FIELDS = {
     'albums': merge_albums,
     'favorite': merge_favorite,
+    'people': merge_people,
+    'archived': merge_archived,
 }
+
+#: The key of the baseline a field is merged with, where it is not the
+#: field's own: the names Immich gave, not all names of the file.
+BASELINE_KEYS = {'people': 'people_ours'}
+
+#: The trees of the tags the plugin writes itself.
+ALBUM_TREE = 'Albums'
+PEOPLE_TREE = 'People'
 
 #: Version of the state saved in the plugin database, for changes of the
 #: format which need a step when the state is loaded.
@@ -565,10 +638,28 @@ def merge_states(baseline, file_state, immich_state):
     """
     baseline = baseline or {}
     return {
-        name: merge(baseline.get(name, UNKNOWN), file_state[name],
-                    immich_state[name])
-        for name, merge in FIELDS.items()
+        name: merge(baseline.get(BASELINE_KEYS.get(name, name), UNKNOWN),
+                    file_state[name], immich_state[name])
+        for name, merge in FIELDS.items() if name in file_state
     }
+
+
+def keyword_trees(albums, people, kept_people_tags=()):
+    """The tags of the plugin's own trees for albums and people.
+
+    :param kept_people_tags: The People/ tags of the file which stay when the
+        people are not synced.
+    """
+    tags = ['{}/{}'.format(ALBUM_TREE, name) for name in albums]
+    if people is None:
+        tags += list(kept_people_tags)
+    else:
+        tags += ['{}/{}'.format(PEOPLE_TREE, name) for name in people]
+    return sorted(set(tags))
+
+
+def is_own_tree_tag(tag):
+    return tag.split('/')[0] in (ALBUM_TREE, PEOPLE_TREE)
 
 
 def file_signature(path):
@@ -588,6 +679,7 @@ class Sync(object):
         self.client = plugin.client
         self.state = plugin.load_state()
         self.subclasses = MEDIA_CLASSES
+        self.fields = plugin.active_fields()
         # Files written in this run, see max_writes_per_run
         self.writes = 0
         # Changes for Immich are collected and applied together:
@@ -595,6 +687,7 @@ class Sync(object):
         self.album_additions = {}
         self.album_removals = {}
         self.favorites = {True: set(), False: set()}
+        self.archived = {True: set(), False: set()}
         # States to save once the changes are applied in Immich
         self.pending = {}
         # Album name -> IDs of the albums with the name, the oldest first
@@ -635,7 +728,10 @@ class Sync(object):
         user_id = self.client.get_my_user_id()
         assets = {}
         known = set()
-        for asset in self.client.search_assets(self.library_filter(False)):
+        listing = self.client.search_assets(
+            self.library_filter(False),
+            **({'with_people': True} if 'people' in self.fields else {}))
+        for asset in listing:
             if asset.get('ownerId') != user_id:
                 continue
             known.add(asset['id'])
@@ -646,6 +742,10 @@ class Sync(object):
                 'originalPath': asset['originalPath'],
                 'isFavorite': asset.get('isFavorite', False),
                 'livePhotoVideoId': asset.get('livePhotoVideoId'),
+                'archived': asset.get('visibility') == 'archive',
+                'people': sorted({
+                    person['name'] for person in asset.get('people') or []
+                    if person.get('name') and not person.get('isHidden')}),
             }
         memberships = self.get_album_memberships()
         self.log('{} assets and {} albums in Immich'.format(
@@ -882,6 +982,10 @@ class Sync(object):
 
         immich_state = {'albums': sorted(album_names),
                         'favorite': bool(asset.get('isFavorite'))}
+        if 'people' in self.fields:
+            immich_state['people'] = asset['people']
+        if 'archived' in self.fields:
+            immich_state['archived'] = asset['archived']
         baseline = self.state.get(asset_id)
         media = None
         writable = True
@@ -889,15 +993,16 @@ class Sync(object):
         # A file which could not be written is read and written again after a
         #  while, the failure can have been temporary, i.e. a full disk.
         retry = reported and time.time() >= baseline.get('retry_after', 0)
-        if (baseline is not None and not retry and
+        known_fields = baseline is not None and all(
+            name in baseline for name in self.fields)
+        if (baseline is not None and not retry and known_fields and
                 baseline.get('path') == path and
                 baseline.get('signature') == file_signature(path)):
-            # The file did not change, it has the state of the last run
-            # A field the entry lacks was not synced yet: the file is taken
-            #  to agree with Immich, so that no file is read or written just
-            #  because the plugin learned a new field.
-            file_state = {name: baseline.get(name, immich_state[name])
-                          for name in FIELDS}
+            # The file did not change, it has the state of the last run. A
+            #  field the entry lacks, which is switched on since, reads the
+            #  file once (and writes it if the field differs). A field which
+            #  is not switched on never touches a file.
+            file_state = {name: baseline[name] for name in self.fields}
             writable = baseline.get('writable', True)
         else:
             if baseline is not None and not baseline.get('writable', True):
@@ -918,6 +1023,13 @@ class Sync(object):
             #  albums of the asset tell if it was removed from them.
             immich_state['albums'] = self.get_albums_of_asset(asset_id)
             merged = merge_states(baseline, file_state, immich_state)
+        if 'keywords' in self.fields:
+            # Follow from albums and people, Immich has nothing of its own
+            people = merged.get('people')
+            kept = [t for t in file_state['keywords']
+                    if t.startswith(PEOPLE_TREE + '/')]
+            merged['keywords'] = keyword_trees(merged['albums'], people, kept)
+            immich_state['keywords'] = merged['keywords']
         new_path = path
         if merged != file_state and writable:
             limit = int(self.plugin.max_writes_per_run)
@@ -951,6 +1063,8 @@ class Sync(object):
             #  it and its state tells what changed since.
             self.state[asset_id] = {'path': path, 'signature': None}
             self.state[asset_id].update(merged)
+            if 'people' in merged:
+                self.state[asset_id]['people_ours'] = immich_state['people']
             return
 
         if merged != immich_state:
@@ -959,6 +1073,9 @@ class Sync(object):
             return
         new_state = {'path': path, 'signature': file_signature(path)}
         new_state.update(merged)
+        if 'people' in merged:
+            # The names which came from Immich, the others are not ours
+            new_state['people_ours'] = immich_state['people']
         if not writable:
             new_state['writable'] = False
             retry_after = baseline.get('retry_after') if baseline else None
@@ -983,10 +1100,18 @@ class Sync(object):
         # Albums which cannot be synced stay in the file as they are
         albums = [name for name in get_album_names(metadata.get('album'))
                   if is_album_name_storable(name)]
-        return {
+        state = {
             'albums': albums,
             'favorite': metadata.get('rating') == FAVORITE_RATING,
         }
+        if 'people' in self.fields:
+            state['people'] = sorted(set(media.get_people()))
+        if 'archived' in self.fields:
+            state['archived'] = media.get_archived()
+        if 'keywords' in self.fields:
+            state['keywords'] = sorted(
+                t for t in media.get_tag_paths() if is_own_tree_tag(t))
+        return state
 
     def write_file_state(self, media, path, file_state, merged):
         """Write the merged state to the file and organize it.
@@ -994,26 +1119,26 @@ class Sync(object):
         :returns: str path of the file afterwards, None on errors or False
             if the file cannot store it
         """
-        albums_changed = merged['albums'] != file_state['albums']
-        favorite_changed = merged['favorite'] != file_state['favorite']
+        changed = [name for name in merged
+                   if merged[name] != file_state.get(name)]
+        albums_changed = 'albums' in changed
         if constants.dry_run:
             self.counts['files_changed'] += 1
-            print('[DRY-RUN][Immich] Would set albums {} and favorite {} '
-                  'of {}'.format(merged['albums'], merged['favorite'], path))
+            print('[DRY-RUN][Immich] Would set {} of {}'.format(
+                ', '.join('{} {}'.format(n, merged[n]) for n in changed),
+                path))
             return path
 
-        self.log('Writing albums {} and favorite {} to {}'.format(
-            merged['albums'], merged['favorite'], path))
+        self.log('Writing {} to {}'.format(
+            ', '.join('{} {}'.format(n, merged[n]) for n in changed), path))
         # The video of a Live Photo, which Immich hides and shows with its
         #  photo, gets the same albums and favorite and stays next to the
         #  photo. It is looked for before the photo changes. gh-474
         video = self.plugin.filesystem.find_live_photo_video(path, media)
         # One ExifTool call per file, it rewrites the whole file each time
-        self.write_state_of_media(media, merged, albums_changed,
-                                  favorite_changed)
+        self.write_state_of_media(media, merged, changed)
         if video:
-            self.write_video_state(video, merged, albums_changed,
-                                   favorite_changed)
+            self.write_video_state(video, merged, changed)
         # Elodie reports success also when ExifTool cannot write the file
         written = Base.get_class_by_file(path, self.subclasses)
         if not written or self.read_file_state(written) != merged:
@@ -1059,31 +1184,39 @@ class Sync(object):
         db.add_hash(db.checksum(path), path)
         db.update_hash_db(periodically=True)
 
-    def write_state_of_media(self, media, merged, albums_changed,
-                             favorite_changed):
+    def write_state_of_media(self, media, merged, changed):
         """Write the changed fields of the state with one write."""
         media.batch_writes()
         try:
-            if albums_changed:
+            if 'albums' in changed:
                 kept = [name for name in get_album_names(media.get_album())
                         if not is_album_name_storable(name)]
                 media.set_album(ALBUM_SEPARATOR.join(
                     sorted(merged['albums'] + kept)))
-            if favorite_changed:
+            if 'favorite' in changed:
                 media.set_rating(FAVORITE_RATING if merged['favorite'] else '')
+            if 'people' in changed:
+                media.set_people(merged['people'])
+            if 'archived' in changed:
+                media.set_archived(merged['archived'])
+            if 'keywords' in changed:
+                # What the file has besides the plugin's trees stays, and
+                #  Immich reads only one of the three tag fields, so the tags
+                #  of the others are seeded into the list
+                own_kept = [t for t in media.get_seeded_tag_paths()
+                            if not is_own_tree_tag(t)]
+                media.set_tag_paths(own_kept + merged['keywords'])
         finally:
             media.write_batched()
 
-    def write_video_state(self, video, merged, albums_changed,
-                          favorite_changed):
+    def write_video_state(self, video, merged, changed):
         """Write the albums and favorite of a photo to the video of its Live
         Photo.
         """
         media = Base.get_class_by_file(video, self.subclasses)
         if not media:
             return
-        self.write_state_of_media(media, merged, albums_changed,
-                                  favorite_changed)
+        self.write_state_of_media(media, merged, changed)
 
     def move_video(self, video, photo_path):
         """Move the video of a Live Photo next to its photo which moved."""
@@ -1109,6 +1242,9 @@ class Sync(object):
             self.album_removals.setdefault(name, set()).add(asset_id)
         if merged['favorite'] != immich_state['favorite']:
             self.favorites[merged['favorite']].add(asset_id)
+        if ('archived' in merged and
+                merged['archived'] != immich_state['archived']):
+            self.archived[merged['archived']].add(asset_id)
 
     def apply_immich_changes(self):
         """Apply the collected changes in Immich. The state of an asset is
@@ -1148,6 +1284,16 @@ class Sync(object):
                                     '{}'.format(len(asset_ids), e))
                 failed |= asset_ids
 
+        for archived, asset_ids in self.archived.items():
+            if not asset_ids:
+                continue
+            try:
+                self.client.set_archived(asset_ids, archived)
+            except ImmichError as e:
+                self.plugin.display('Could not set archived of {} assets: '
+                                    '{}'.format(len(asset_ids), e))
+                failed |= asset_ids
+
         self.counts['errors'] += len(failed)
         for asset_id, new_state in self.pending.items():
             if asset_id not in failed:
@@ -1155,4 +1301,5 @@ class Sync(object):
         self.album_additions = {}
         self.album_removals = {}
         self.favorites = {True: set(), False: set()}
+        self.archived = {True: set(), False: set()}
         self.pending = {}

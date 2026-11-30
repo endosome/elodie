@@ -75,6 +75,8 @@
     # Example 8.  XMP-xxx:NewXMPxxxTag1
     # - replace "NewXMPxxxTag1" with your own tag name (eg. "MyTag")
     Album => { Writable => 'lang-alt' },
+    # Whether the photo is archived in Immich, "1" or absent
+    Archived => { },
 );
 
 # NOTE: All tag names used in the following tables are case sensitive.

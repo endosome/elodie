@@ -34,6 +34,8 @@ external_library_path=/path/to/your/library/in/immich
 * **api_key**: An [API key](https://docs.immich.app/features/command-line-interface#obtain-the-api-key) of the Immich user who owns the external library. It needs these permissions: `album.read`, `album.create`, `albumAsset.create`, `albumAsset.delete`, `asset.read`, `asset.update` and `user.read`. With `sidecar_inbox` it also needs `job.create`.
 * **external_library_path**: The folder of your Elodie library as Immich sees it, the import path of the external library.
 * **elodie_library_path** (optional): The folder of your Elodie library as Elodie sees it. It's only needed when it differs from `external_library_path`, i.e. when Immich runs in Docker or on another computer. For example `external_library_path=/mnt/photos` and `elodie_library_path=/home/me/photos`.
+* **sync_people**, **sync_archive**, **sync_keywords** (optional): `yes` to store more in the files, `no` by default (see below). Switching one on reads each file once, writes it if the field differs, and counts against `max_writes_per_run`, so run `./elodie.py batch --dry-run` first.
+* **sidecar_inbox**, **sidecar_owner** (optional): see "Edits made in Immich".
 * **timeout** (optional): Seconds to wait for a response of Immich, 30 by default.
 * **max_writes_per_run** (optional): The most files one run writes, 0 (the default) for no limit. The files left are written by the next runs, so a large change is spread over several nights. A file ExifTool cannot write (i.e. MKV) is tried again after 7 days.
 
@@ -75,6 +77,12 @@ Album names which can't be a folder name are not synced: names containing `;`, `
 ### Favorites
 
 A favorite in Immich is a rating of 5 in the photo (`XMP:Rating`). Removing the favorite removes the rating.
+
+### People, archive and tags (optional)
+
+* `sync_people`: the names of the people Immich knows (not hidden, with a name) are stored in `XMP-iptcExt:PersonInImage`. Names another program wrote stay; a name which came from Immich and is gone there is removed. Face boxes are not stored yet. Immich's own import of faces from files stays switched off, it would duplicate the faces.
+* `sync_archive`: an archived photo gets `XMP-elodie:Archived`; Immich wins afterwards. A new file which has the mark (i.e. after a rebuild) is archived in Immich.
+* `sync_keywords`: albums are stored as the tags `Albums/<name>` and, with `sync_people`, people as `People/<name>` in `XMP-digiKam:TagsList` (which Immich reads first), `XMP-lr:HierarchicalSubject` and `XMP-dc:Subject`. Tags the file already has stay and are copied into the list, since Immich reads only one of the three fields.
 
 ### Live Photos
 

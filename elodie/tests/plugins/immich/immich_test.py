@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realp
 import helper
 from elodie import constants
 from elodie.config import load_config
+from elodie.external.pyexiftool import ExifTool
 from elodie.filesystem import FileSystem
 from elodie.media.photo import Photo
 from elodie.media.video import Video
@@ -153,7 +154,13 @@ class FakeImmich(object):
         if not constants.dry_run:
             self.assets[asset_id]['livePhotoVideoId'] = video_id
 
-    def search_assets(self, search_filter):
+    def set_archived(self, asset_ids, archived):
+        self.requests.append(('set_archived', sorted(asset_ids), archived))
+        if not constants.dry_run:
+            for asset_id in asset_ids:
+                self.assets[asset_id]['visibility'] = 'archive' if archived else 'timeline'
+
+    def search_assets(self, search_filter, with_people=False):
         self.requests.append('search_assets')
         prefix = search_filter['originalPath']['startsWith']
         for asset in sorted(self.assets.values(), key=lambda a: a['id']):
@@ -175,7 +182,12 @@ class FakeImmich(object):
             elif asset['id'] in self.skip_in_search:
                 self.skip_in_search.discard(asset['id'])
                 continue
-            yield dict(asset)
+            item = dict(asset)
+            if with_people:
+                item['people'] = [dict(p) for p in asset.get('people', [])]
+            else:
+                item.pop('people', None)
+            yield item
 
 
 @pytest.fixture
@@ -1408,3 +1420,124 @@ def test_a_sidecar_left_under_the_working_name_is_taken_again(library, immich):
 
     assert Photo(find_file(library, 'a.jpg')).get_description() == 'x'
     assert not os.path.exists(sidecar + '.elodie-inbox')
+
+
+# People, the archive mark and the tag trees
+def configure(**keys):
+    with open('%s/config.ini' % constants.application_directory(), 'a') as f:
+        for key, value in keys.items():
+            f.write('%s=%s\n' % (key, value))
+    if hasattr(load_config, 'config'):
+        del load_config.config
+
+
+def set_people(immich, name, *people):
+    immich.asset_for(name)['people'] = [
+        {'id': 'p-' + n, 'name': n.strip('~'), 'isHidden': n.startswith('~')} for n in people]
+
+
+def test_people_are_stored_in_the_files_and_names_of_others_stay(library, immich):
+    path = create_photo(library, 'a.jpg')
+    ExifTool().set_tags({'XMP:PersonInImage': ['Carl']}, path)
+    immich.scan()
+    configure(sync_people='yes')
+    # A hidden person and one without a name are not stored
+    set_people(immich, 'a.jpg', 'Ann', 'Bob', '~Hidden', '')
+
+    run_batch(immich)
+    assert Photo(find_file(library, 'a.jpg')).get_people() == ['Ann', 'Bob', 'Carl']
+    first = [r for r in immich.requests if r != 'search_assets']
+
+    set_people(immich, 'a.jpg', 'Bob')
+    run_batch(immich)
+    assert Photo(find_file(library, 'a.jpg')).get_people() == ['Bob', 'Carl']
+    assert first.count(('set_favorite', [immich.asset_for('a.jpg')['id']], True)) <= 1
+
+    # nothing changes, nothing is written
+    with mock.patch.object(immich_module.Sync, 'write_file_state') as write:
+        run_batch(immich)
+    assert write.call_count == 0
+
+
+def test_people_are_not_stored_unless_switched_on(library, immich):
+    create_photo(library, 'a.jpg')
+    immich.scan()
+    set_people(immich, 'a.jpg', 'Ann')
+    run_batch(immich)
+    assert Photo(find_file(library, 'a.jpg')).get_people() == []
+
+
+def test_switching_people_on_reads_the_existing_entries_once(library, immich):
+    create_photo(library, 'a.jpg')
+    create_photo(library, 'b.jpg')
+    immich.scan()
+    run_batch(immich)        # state of the first version, no people
+    set_people(immich, 'a.jpg', 'Ann')
+    configure(sync_people='yes')
+
+    run_batch(immich)
+    assert Photo(find_file(library, 'a.jpg')).get_people() == ['Ann']
+    with mock.patch('elodie.plugins.immich.immich.Base.get_class_by_file',
+                    wraps=immich_module.Base.get_class_by_file) as get_class_by_file:
+        run_batch(immich)
+    assert get_class_by_file.call_count == 0
+
+
+def test_archived_photos_get_the_mark_and_new_marked_files_are_archived(library, immich):
+    create_photo(library, 'a.jpg')
+    path_b = create_photo(library, 'b.jpg')
+    ExifTool().set_tags({'XMP:Archived': '1'}, path_b)
+    immich.scan()
+    configure(sync_archive='yes')
+    immich.asset_for('a.jpg')['visibility'] = 'archive'
+
+    run_batch(immich)
+
+    assert Photo(find_file(library, 'a.jpg')).get_archived() is True
+    assert immich.asset_for('b.jpg')['visibility'] == 'archive'
+    # Immich wins afterwards: shown again there, the mark goes
+    immich.asset_for('a.jpg')['visibility'] = 'timeline'
+    run_batch(immich)
+    assert Photo(find_file(library, 'a.jpg')).get_archived() is False
+    assert Photo(find_file(library, 'b.jpg')).get_archived() is True
+
+
+def test_albums_and_people_become_tags_and_other_tags_stay(library, immich):
+    path = create_photo(library, 'a.jpg')
+    # Tags of the file in the fields Immich would stop reading
+    ExifTool().set_tags({'XMP:HierarchicalSubject': ['Trip|Sydney'], 'XMP:Subject': ['Trip', 'Sydney', 'Solo']}, path)
+    immich.scan()
+    configure(sync_keywords='yes', sync_people='yes')
+    immich.add_album('Summer', ['a.jpg'])
+    set_people(immich, 'a.jpg', 'Ann')
+
+    run_batch(immich)
+    photo = Photo(find_file(library, 'a.jpg'))
+    assert sorted(photo.get_tag_paths()) == ['Albums/Summer', 'People/Ann', 'Solo', 'Trip/Sydney']
+
+    # The file moved to the folder of its album, Immich sees a new asset
+    immich.scan()
+    set_people(immich, 'a.jpg', 'Ann')  # as the carry-over of faces does
+    run_batch(immich)
+    assert immich.albums_of('a.jpg') == ['Summer']
+
+    # The trees follow, the other tags stay
+    immich.albums[immich.album_id('Summer')]['assetIds'].clear()
+    immich.add_album('Winter', ['a.jpg'])
+    set_people(immich, 'a.jpg')
+    run_batch(immich)
+    photo = Photo(find_file(library, 'a.jpg'))
+    assert sorted(photo.get_tag_paths()) == ['Albums/Winter', 'Solo', 'Trip/Sydney']  # no people left
+    assert file_state(library, 'a.jpg')[0] == ['Winter']
+
+
+def test_people_tags_stay_when_people_are_not_synced(library, immich):
+    path = create_photo(library, 'a.jpg')
+    Photo(path).set_tag_paths(['People/Dan', 'Mine'])
+    immich.scan()
+    configure(sync_keywords='yes')
+    immich.add_album('Summer', ['a.jpg'])
+
+    run_batch(immich)
+
+    assert sorted(Photo(find_file(library, 'a.jpg')).get_tag_paths()) == ['Albums/Summer', 'Mine', 'People/Dan']

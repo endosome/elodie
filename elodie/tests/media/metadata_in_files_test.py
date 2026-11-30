@@ -99,3 +99,29 @@ def test_parse_offset(value, delta):
 def test_parse_offset_refuses_other_values(value):
     with pytest.raises(ValueError):
         dates.parse_offset(value)
+
+
+@pytest.mark.parametrize('name', ['plain.jpg', 'video.mov'])
+def test_people_and_the_archived_mark_round_trip(tmp_path, name):
+    path = copy(tmp_path, name)
+    cls = Photo if name.endswith('.jpg') else Video
+    names = ['Ann Kowalska', 'Zażółć & <Co>', 'Bob']
+    assert cls(path).set_people(names)
+    assert cls(path).get_people() == names
+    assert cls(path).get_archived() is False
+    assert cls(path).set_archived(True)
+    assert cls(path).get_archived() is True
+    assert cls(path).set_archived(False)
+    assert cls(path).get_archived() is False
+    assert cls(path).set_people([])
+    assert cls(path).get_people() == []
+
+
+def test_seeded_tags_keep_what_immich_would_stop_reading(tmp_path):
+    # Immich reads the TagsList, else the hierarchy, else the flat keywords:
+    #  after the plugin writes a TagsList the others must be in it
+    path = copy(tmp_path, 'plain.jpg')
+    ExifTool().set_tags({'XMP:HierarchicalSubject': ['Trip|Sydney'],
+                         'XMP:Subject': ['Trip', 'Sydney', 'Solo']}, path)
+    assert Photo(path).get_tag_paths() == []
+    assert Photo(path).get_seeded_tag_paths() == ['Trip/Sydney', 'Solo']

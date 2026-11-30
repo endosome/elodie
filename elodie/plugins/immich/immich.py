@@ -644,6 +644,17 @@ def merge_states(baseline, file_state, immich_state):
     }
 
 
+#: The fields the plugin can change in Immich. The others (people, tag trees)
+#: only go to the files.
+IMMICH_WRITABLE_FIELDS = ('albums', 'favorite', 'archived')
+
+
+def differs_in_immich(immich_state, merged):
+    """Whether Immich has to be changed to match the merged state."""
+    return any(merged[name] != immich_state[name]
+               for name in IMMICH_WRITABLE_FIELDS if name in merged)
+
+
 def keyword_trees(albums, people, kept_people_tags=()):
     """The tags of the plugin's own trees for albums and people.
 
@@ -1067,7 +1078,7 @@ class Sync(object):
                 self.state[asset_id]['people_ours'] = immich_state['people']
             return
 
-        if merged != immich_state:
+        if differs_in_immich(immich_state, merged):
             self.queue_immich_changes(asset_id, immich_state, merged)
         if constants.dry_run:
             return
@@ -1082,7 +1093,7 @@ class Sync(object):
             if not retry_after or retry_after <= time.time():
                 retry_after = time.time() + self.plugin.RETRY_UNWRITABLE_AFTER
             new_state['retry_after'] = retry_after
-        if merged != immich_state:
+        if differs_in_immich(immich_state, merged):
             # Saved once the changes are applied in Immich
             self.pending[asset_id] = new_state
         else:

@@ -1541,3 +1541,16 @@ def test_people_tags_stay_when_people_are_not_synced(library, immich):
     run_batch(immich)
 
     assert sorted(Photo(find_file(library, 'a.jpg')).get_tag_paths()) == ['Albums/Summer', 'Mine', 'People/Dan']
+
+
+def test_names_in_the_file_which_immich_lacks_are_no_change_in_immich(library, immich):
+    # i.e. the new asset of a moved file has no people yet, which the plugin
+    #  cannot give it: runs must settle
+    path = create_photo(library, 'a.jpg')
+    Photo(path).set_people(['Ann'])
+    immich.scan()
+    configure(sync_people='yes', sync_keywords='yes')
+    run_batch(immich)
+    assert run_batch(immich) == (True, 0)
+    assert run_batch(immich) == (True, 0)
+    assert Photo(find_file(library, 'a.jpg')).get_people() == ['Ann']

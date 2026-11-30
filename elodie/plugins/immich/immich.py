@@ -24,6 +24,7 @@ import requests
 
 from elodie import constants
 from elodie.filesystem import FileSystem
+from elodie.localstorage import Db
 from elodie.media.base import Base
 from elodie.media.photo import Photo
 from elodie.media.video import Video
@@ -827,13 +828,9 @@ class Sync(object):
         #  photo, gets the same albums and favorite and stays next to the
         #  photo. It is looked for before the photo changes. gh-474
         video = self.plugin.filesystem.find_live_photo_video(path, media)
-        if albums_changed:
-            kept = [name for name in get_album_names(media.get_album())
-                    if not is_album_name_storable(name)]
-            media.set_album(ALBUM_SEPARATOR.join(
-                sorted(merged['albums'] + kept)))
-        if favorite_changed:
-            media.set_rating(FAVORITE_RATING if merged['favorite'] else '')
+        # One ExifTool call per file, it rewrites the whole file each time
+        self.write_state_of_media(media, merged, albums_changed,
+                                  favorite_changed)
         if video:
             self.write_video_state(video, merged, albums_changed,
                                    favorite_changed)
@@ -842,6 +839,9 @@ class Sync(object):
         if not written or self.read_file_state(written) != merged:
             return False
         self.counts['files_changed'] += 1
+        self.update_checksum(path)
+        if video:
+            self.update_checksum(video)
         if not albums_changed:
             return path
 
@@ -871,6 +871,29 @@ class Sync(object):
                 os.path.dirname(directory))
         return new_path
 
+    def update_checksum(self, path):
+        """Add the checksum of a file which was written to the hash database,
+        so that ``elodie.py verify`` does not report it as changed.
+        """
+        db = Db.shared()
+        db.add_hash(db.checksum(path), path)
+        db.update_hash_db(periodically=True)
+
+    def write_state_of_media(self, media, merged, albums_changed,
+                             favorite_changed):
+        """Write the changed fields of the state with one write."""
+        media.batch_writes()
+        try:
+            if albums_changed:
+                kept = [name for name in get_album_names(media.get_album())
+                        if not is_album_name_storable(name)]
+                media.set_album(ALBUM_SEPARATOR.join(
+                    sorted(merged['albums'] + kept)))
+            if favorite_changed:
+                media.set_rating(FAVORITE_RATING if merged['favorite'] else '')
+        finally:
+            media.write_batched()
+
     def write_video_state(self, video, merged, albums_changed,
                           favorite_changed):
         """Write the albums and favorite of a photo to the video of its Live
@@ -879,13 +902,8 @@ class Sync(object):
         media = Base.get_class_by_file(video, self.subclasses)
         if not media:
             return
-        if albums_changed:
-            kept = [name for name in get_album_names(media.get_album())
-                    if not is_album_name_storable(name)]
-            media.set_album(ALBUM_SEPARATOR.join(
-                sorted(merged['albums'] + kept)))
-        if favorite_changed:
-            media.set_rating(FAVORITE_RATING if merged['favorite'] else '')
+        self.write_state_of_media(media, merged, albums_changed,
+                                  favorite_changed)
 
     def move_video(self, video, photo_path):
         """Move the video of a Live Photo next to its photo which moved."""

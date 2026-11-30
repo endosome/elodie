@@ -1201,3 +1201,28 @@ def test_a_field_missing_in_the_baseline_is_unknown_not_removed():
         {'albums': ['A'], 'favorite': True},
         {'albums': ['A'], 'favorite': False})
     assert merged == {'albums': ['A'], 'favorite': True}
+
+
+def test_a_file_is_written_once_and_verify_accepts_it(library, immich):
+    # A new album and a new favorite are written in one ExifTool call, and the
+    #  checksum of the rewritten file is in the hash database
+    from elodie.localstorage import Db
+    create_photo(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    album_id = immich.add_album('Trip')
+    immich.albums[album_id]['assetIds'].add(immich.asset_for('a.jpg')['id'])
+    immich.asset_for('a.jpg')['isFavorite'] = True
+
+    from elodie.external.pyexiftool import ExifTool
+    with mock.patch('elodie.media.media.ExifTool.set_tags',
+                    autospec=True, side_effect=ExifTool.set_tags) as spy:
+        run_batch(immich)
+
+    # The first call writes both fields, a later one is the move of the file
+    #  into the folder of the album
+    assert set(spy.call_args_list[0][0][1]) == {'XMP-xmpDM:Album', 'XMP:Rating'}
+    assert file_state(library, 'a.jpg') == (['Trip'], True)
+    path = find_file(library, 'a.jpg')
+    db = Db.shared()
+    assert db.checksum(path) in dict(db.all())

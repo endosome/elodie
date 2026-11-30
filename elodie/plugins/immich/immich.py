@@ -1159,6 +1159,9 @@ class Sync(object):
             info = os.lstat(sidecar)
         except OSError:
             return False
+        if info.st_uid == os.getuid() and owner_uid != os.getuid():
+            # The plugin's own: one it put back, not an edit of Immich
+            return False
         seen = [info.st_size, info.st_mtime_ns]
         if rejected.get(path) == seen:
             return False

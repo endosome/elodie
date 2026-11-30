@@ -1427,7 +1427,9 @@ def test_a_sidecar_which_is_not_taken_stays_and_is_reported_once(library, immich
     assert Photo(find_file(library, 'a.jpg')).get_description() is None
 
 
-def test_a_sidecar_of_another_user_is_not_taken(library, immich):
+def test_a_sidecar_of_the_plugins_own_user_is_left_alone_silently(library, immich):
+    # i.e. one the plugin put back: it is not an edit of Immich (the owner check of
+    #  foreign users is in inbox_test.py)
     path = create_photo(library, 'a.jpg')
     immich.scan()
     run_batch(immich)
@@ -1436,7 +1438,8 @@ def test_a_sidecar_of_another_user_is_not_taken(library, immich):
     with mock.patch.object(Immich, 'display') as display:
         run_batch(immich)
     assert os.path.exists(sidecar)
-    assert [c for c in display.call_args_list if 'owned by user' in c[0][0]]
+    assert not [c for c in display.call_args_list if 'is not taken' in c[0][0]]
+    assert Photo(find_file(library, 'a.jpg')).get_description() is None
 
 
 def test_the_inbox_respects_max_writes_per_run_and_dry_run(library, immich):

@@ -35,6 +35,7 @@ external_library_path=/path/to/your/library/in/immich
 * **external_library_path**: The folder of your Elodie library as Immich sees it, the import path of the external library.
 * **elodie_library_path** (optional): The folder of your Elodie library as Elodie sees it. It's only needed when it differs from `external_library_path`, i.e. when Immich runs in Docker or on another computer. For example `external_library_path=/mnt/photos` and `elodie_library_path=/home/me/photos`.
 * **timeout** (optional): Seconds to wait for a response of Immich, 30 by default.
+* **max_writes_per_run** (optional): The most files one run writes, 0 (the default) for no limit. The files left are written by the next runs, so a large change is spread over several nights. A file ExifTool cannot write (i.e. MKV) is tried again after 7 days.
 
 ## Usage
 

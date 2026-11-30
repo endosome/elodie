@@ -294,6 +294,8 @@ def test_elodie_library_path_defaults_to_external_library_path(tmp_path):
      'elodie_library_path=/does/not/exist\n', 'The Elodie library /does/not/exist does not exist'),
     ('api_url=http://immich.test/api\napi_key=key\nexternal_library_path=/external/library\n'
      'elodie_library_path={library}\ntimeout=soon\n', 'timeout must be a number of seconds'),
+    ('api_url=http://immich.test/api\napi_key=key\nexternal_library_path=/external/library\n'
+     'elodie_library_path={library}\nmax_writes_per_run=-1\n', 'max_writes_per_run must be a number, 0 for no limit'),
 ])
 def test_batch_with_invalid_config(tmp_path, config, error):
     with open('%s/config.ini' % constants.application_directory(), 'a') as f:
@@ -1226,3 +1228,45 @@ def test_a_file_is_written_once_and_verify_accepts_it(library, immich):
     path = find_file(library, 'a.jpg')
     db = Db.shared()
     assert db.checksum(path) in dict(db.all())
+
+
+def test_a_file_which_could_not_be_written_is_tried_again_after_a_week(library, immich):
+    path = create_file(library, 'clip.webm', 'video.webm')
+    immich.scan()
+    run_batch(immich)
+    immich.add_album('Trip', ['clip.webm'])
+    run_batch(immich)
+    state = Immich().load_state()[immich.asset_for('clip.webm')['id']]
+    assert state['writable'] is False and state['retry_after'] > time.time()
+
+    with mock.patch.object(immich_module.Sync, 'write_file_state', return_value=False) as write:
+        run_batch(immich)
+        assert write.call_count == 0
+        with mock.patch('elodie.plugins.immich.immich.time.time',
+                        return_value=time.time() + Immich.RETRY_UNWRITABLE_AFTER + 1):
+            with mock.patch.object(Immich, 'display') as display:
+                run_batch(immich)
+    assert write.call_count == 1
+    # The second report is only logged
+    assert not [c for c in display.call_args_list if 'cannot be stored' in c[0][0]]
+
+
+def test_max_writes_per_run_spreads_the_writes_over_runs(library, immich):
+    for name in ('a.jpg', 'b.jpg', 'c.jpg'):
+        create_photo(library, name)
+    immich.scan()
+    run_batch(immich)
+    for name in ('a.jpg', 'b.jpg', 'c.jpg'):
+        immich.asset_for(name)['isFavorite'] = True
+    with open('%s/config.ini' % constants.application_directory(), 'a') as f:
+        f.write('max_writes_per_run=2\n')
+    if hasattr(load_config, 'config'):
+        del load_config.config
+
+    first = run_batch(immich)
+    favorites = [file_state(library, n)[1] for n in ('a.jpg', 'b.jpg', 'c.jpg')]
+    second = run_batch(immich)
+    after = [file_state(library, n)[1] for n in ('a.jpg', 'b.jpg', 'c.jpg')]
+
+    assert first == (True, 2) and sorted(favorites) == [False, True, True]
+    assert second == (True, 1) and after == [True, True, True]

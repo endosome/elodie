@@ -272,12 +272,19 @@ class Immich(PluginBase):
         is different, i.e. when Immich runs on another computer.
     timeout:
         Seconds to wait for a response of Immich, 30 by default.
+    max_writes_per_run:
+        Most files one run writes, 0 (the default) for no limit. The files
+        left are written by the next runs, so a large change is spread over
+        several nights.
     """
 
     __name__ = 'Immich'
 
     #: Seconds between saving the state during long runs.
     SAVE_INTERVAL = 60
+
+    #: Seconds until a file which could not be written is tried again.
+    RETRY_UNWRITABLE_AFTER = 7 * 24 * 3600
 
     #: Seconds until the state of an asset which is not in Immich anymore is
     #: removed. Longer than Immich keeps assets in the trash (30 days), it
@@ -302,6 +309,7 @@ class Immich(PluginBase):
         self.elodie_library_path = self._clean_path(
             config.get('elodie_library_path')) or self.external_library_path
         self.timeout = config.get('timeout', '30')
+        self.max_writes_per_run = config.get('max_writes_per_run', '0')
         self.client = None
         if self.api_url and self.api_key and not self.check_config():
             self.client = ImmichApiClient(
@@ -328,6 +336,12 @@ class Immich(PluginBase):
                 raise ValueError()
         except ValueError:
             errors.append('timeout must be a number of seconds')
+        try:
+            if int(self.max_writes_per_run) < 0:
+                raise ValueError()
+        except ValueError:
+            errors.append('max_writes_per_run must be a number, 0 for no '
+                          'limit')
         if (self.elodie_library_path and
                 not os.path.isdir(self.elodie_library_path)):
             errors.append('The Elodie library {} does not exist'.format(
@@ -532,6 +546,8 @@ class Sync(object):
         self.client = plugin.client
         self.state = plugin.load_state()
         self.subclasses = MEDIA_CLASSES
+        # Files written in this run, see max_writes_per_run
+        self.writes = 0
         # Changes for Immich are collected and applied together:
         #  album name -> set of asset IDs, favorite -> set of asset IDs
         self.album_additions = {}
@@ -542,7 +558,8 @@ class Sync(object):
         # Album name -> IDs of the albums with the name, the oldest first
         self.album_ids = {}
         self.counts = {'assets': 0, 'files_changed': 0, 'files_moved': 0,
-                       'immich_changed': 0, 'skipped': 0, 'errors': 0}
+                       'immich_changed': 0, 'skipped': 0, 'errors': 0,
+                       'deferred': 0}
 
     def log(self, message):
         self.plugin.log(message)
@@ -630,6 +647,11 @@ class Sync(object):
             'Synced {assets} assets: {files_changed} files changed, '
             '{files_moved} moved, {immich_changed} changed in Immich, '
             '{skipped} skipped, {errors} errors'.format(**self.counts))
+        if self.counts['deferred']:
+            self.plugin.display(
+                '{deferred} files are left for the next runs, '
+                'max_writes_per_run is {}'.format(
+                    self.plugin.max_writes_per_run, **self.counts))
         changed = self.counts['files_changed'] + self.counts['immich_changed']
         return (self.counts['errors'] == 0, changed)
 
@@ -724,7 +746,12 @@ class Sync(object):
         baseline = self.state.get(asset_id)
         media = None
         writable = True
-        if (baseline is not None and baseline.get('path') == path and
+        reported = baseline is not None and not baseline.get('writable', True)
+        # A file which could not be written is read and written again after a
+        #  while, the failure can have been temporary, i.e. a full disk.
+        retry = reported and time.time() >= baseline.get('retry_after', 0)
+        if (baseline is not None and not retry and
+                baseline.get('path') == path and
                 baseline.get('signature') == file_signature(path)):
             # The file did not change, it has the state of the last run
             # A field the entry lacks was not synced yet: the file is taken
@@ -754,6 +781,12 @@ class Sync(object):
             merged = merge_states(baseline, file_state, immich_state)
         new_path = path
         if merged != file_state and writable:
+            limit = int(self.plugin.max_writes_per_run)
+            if limit and self.writes >= limit:
+                # Left for the next run, its state is not saved
+                self.counts['deferred'] += 1
+                return
+            self.writes += 1
             if media is None:
                 media = Base.get_class_by_file(path, self.subclasses)
             new_path = self.write_file_state(media, path, file_state, merged)
@@ -762,9 +795,13 @@ class Sync(object):
                 return
             if new_path is False:
                 # i.e. ExifTool cannot change the format
-                self.plugin.display(
-                    'Albums and favorites cannot be stored in {}, they are '
-                    'kept in Immich only'.format(path))
+                # Reported once, not at each retry
+                message = ('Albums and favorites cannot be stored in {}, '
+                           'they are kept in Immich only'.format(path))
+                if reported:
+                    self.log(message)
+                else:
+                    self.plugin.display(message)
                 writable = False
                 new_path = path
 
@@ -785,6 +822,10 @@ class Sync(object):
         new_state.update(merged)
         if not writable:
             new_state['writable'] = False
+            retry_after = baseline.get('retry_after') if baseline else None
+            if not retry_after or retry_after <= time.time():
+                retry_after = time.time() + self.plugin.RETRY_UNWRITABLE_AFTER
+            new_state['retry_after'] = retry_after
         if merged != immich_state:
             # Saved once the changes are applied in Immich
             self.pending[asset_id] = new_state

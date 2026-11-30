@@ -31,11 +31,13 @@ external_library_path=/path/to/your/library/in/immich
 ```
 
 * **api_url**: The API URL of Immich, it ends with `/api`.
-* **api_key**: An [API key](https://docs.immich.app/features/command-line-interface#obtain-the-api-key) of the Immich user who owns the external library. It needs these permissions: `album.read`, `album.create`, `albumAsset.create`, `albumAsset.delete`, `asset.read`, `asset.update` and `user.read`. With `sidecar_inbox` it also needs `job.create`.
+* **api_key**: An [API key](https://docs.immich.app/features/command-line-interface#obtain-the-api-key) of the Immich user who owns the external library. It needs these permissions: `album.read`, `album.create`, `albumAsset.create`, `albumAsset.delete`, `asset.read`, `asset.update` and `user.read`. With `sidecar_inbox` it also needs `job.create`, with `sync_faces` `face.read`, `face.create`, `face.update`, `person.read` and `person.create`.
 * **external_library_path**: The folder of your Elodie library as Immich sees it, the import path of the external library.
 * **elodie_library_path** (optional): The folder of your Elodie library as Elodie sees it. It's only needed when it differs from `external_library_path`, i.e. when Immich runs in Docker or on another computer. For example `external_library_path=/mnt/photos` and `elodie_library_path=/home/me/photos`.
 * **sync_people**, **sync_faces**, **sync_archive**, **sync_keywords** (optional): `yes` to store more in the files, `no` by default (see below). Switching one on reads each file once, writes it if the field differs, and counts against `max_writes_per_run`, so run `./elodie.py batch --dry-run` first.
 * **sidecar_inbox**, **sidecar_owner** (optional): see "Edits made in Immich".
+* **move_on** (optional): `albums` (the default), `metadata` or `never`. The plugin moves a file to another folder when its albums change (`albums`), also when an edit made in Immich changes its date or place and so its folder or name (`metadata`, needs `sidecar_inbox`), or never. A move only follows from the edit: a file which is elsewhere for another reason stays. **max_moves_per_run** (optional) limits those moves, 0 for no limit.
+* **faces_restore_after_minutes** (optional): 60 by default, see "Moves".
 * **timeout** (optional): Seconds to wait for a response of Immich, 30 by default.
 * **max_writes_per_run** (optional): The most files one run writes, 0 (the default) for no limit. The files left are written by the next runs, so a large change is spread over several nights. A file ExifTool cannot write (i.e. MKV) is tried again after 7 days.
 
@@ -84,6 +86,12 @@ A favorite in Immich is a rating of 5 in the photo (`XMP:Rating`). Removing the 
 * `sync_faces` (with `sync_people`; needs the permission `face.read`): the boxes of the faces are stored as Metadata Working Group regions (`XMP-mwg-rs:RegionInfo`), relative to the image as it is stored (Immich rotates regions by the EXIF orientation when it reads them, so the plugin applies the inverse). The plugin marks its regions with the description `elodie-immich` and only replaces those; regions of other programs stay, and when they were written for another size of the image or hold fields the plugin cannot copy, no region is written. Videos get no regions. The faces of an asset are fetched only when its named people differ from the regions written.
 * `sync_archive`: an archived photo gets `XMP-elodie:Archived`; Immich wins afterwards. A new file which has the mark (i.e. after a rebuild) is archived in Immich.
 * `sync_keywords`: albums are stored as the tags `Albums/<name>` and, with `sync_people`, people as `People/<name>` in `XMP-digiKam:TagsList` (which Immich reads first), `XMP-lr:HierarchicalSubject` and `XMP-dc:Subject`. Tags the file already has stay and are copied into the list, since Immich reads only one of the three fields.
+
+### Moves
+
+Immich cannot keep an asset when its file's path changes: the moved file is a new asset, the old one goes offline. The state kept in the files comes back on the new asset at the next run after Immich scanned it: albums, favorite and archive (as always), and with `sync_faces` the faces: a region the plugin wrote becomes the face of its person on the new asset. A face which Immich detected where the region is (more than half of the region) is named, any other region is added as a face of its own, and a missing person is created. This waits `faces_restore_after_minutes` after Immich created the asset, so that its face detection has run; use 0 without machine learning. Moves which Immich did not pick up after 7 days are reported.
+
+Lost for good on a move: comments and likes of the asset, its place in memories, shared links, stacks, non-destructive edits, unnamed face clusters and duplicate decisions.
 
 ### Live Photos
 

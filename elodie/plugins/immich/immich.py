@@ -17,6 +17,7 @@ Requires Immich 3.2 or later.
 .. moduleauthor:: Jaisen Mathai <jaisen@jmathai.com>
 """
 
+import datetime
 import os
 import pwd
 import time
@@ -252,6 +253,53 @@ class ImmichApiClient(object):
         self._request('PUT', '/assets/%s' % asset_id,
                       json={'livePhotoVideoId': video_id})
 
+    def find_person(self, name):
+        """The ID of the person with a name, None if there is none. Needs
+        the permission person.read."""
+        page = 1
+        while True:
+            result = self._request('GET', '/people', params={
+                'name': name, 'withHidden': 'true', 'page': page,
+                'size': 1000}) or {}
+            for person in result.get('people') or []:
+                if person.get('name', '').lower() == name.lower():
+                    return person['id']
+            if not result.get('hasNextPage'):
+                return None
+            page += 1
+
+    def create_person(self, name):
+        """Create a person, needs person.create."""
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would create person: {}'.format(name))
+            return 'dry-run-person-id'
+        return self._request('POST', '/people', retry=False,
+                             json={'name': name})['id']
+
+    def create_face(self, asset_id, person_id, box):
+        """Add a face of a person to an asset, needs face.create.
+
+        :param tuple box: Image width, height, x, y, width, height as
+            region_to_face_box() returns them.
+        """
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would add a face to asset {}'.format(
+                asset_id))
+            return
+        image_width, image_height, x, y, width, height = box
+        self._request('POST', '/faces', retry=False, json={
+            'assetId': asset_id, 'personId': person_id,
+            'imageWidth': image_width, 'imageHeight': image_height,
+            'x': x, 'y': y, 'width': width, 'height': height})
+
+    def name_face(self, face_id, person_id):
+        """Give a detected face to a person, needs face.update."""
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would name face {}'.format(face_id))
+            return
+        self._request('PUT', '/faces/{}'.format(face_id),
+                      json={'id': person_id})
+
     def get_faces(self, asset_id):
         """The faces of an asset with their people and boxes. Needs the
         permission face.read."""
@@ -331,6 +379,18 @@ class Immich(PluginBase):
     sidecar_owner:
         The user (name or number) Immich runs as, whose sidecars are taken.
         Required with sidecar_inbox.
+    move_on:
+        When the plugin moves a file to another folder: 'albums' (the
+        default) when its albums change, 'metadata' also when an edit made in
+        Immich changes its date or place (needs sidecar_inbox), 'never'.
+    max_moves_per_run:
+        Most files one run moves for an edit, 0 (the default) for no limit.
+    faces_restore_after_minutes:
+        Minutes after Immich created an asset until the plugin restores the
+        faces of its regions on it (default 60), so that Immich has detected
+        the faces by then and a region names a detected face instead of
+        adding a second one. 0 restores at once, i.e. without machine
+        learning.
     max_writes_per_run:
         Most files one run writes, 0 (the default) for no limit. The files
         left are written by the next runs, so a large change is spread over
@@ -375,6 +435,10 @@ class Immich(PluginBase):
         self.sync_faces = self._flag(config.get('sync_faces'))
         self.sync_keywords = self._flag(config.get('sync_keywords'))
         self.sidecar_owner = config.get('sidecar_owner')
+        self.move_on = str(config.get('move_on', 'albums')).lower()
+        self.max_moves_per_run = config.get('max_moves_per_run', '0')
+        self.faces_restore_after = config.get(
+            'faces_restore_after_minutes', '60')
         self.client = None
         if self.api_url and self.api_key and not self.check_config():
             self.client = ImmichApiClient(
@@ -425,6 +489,22 @@ class Immich(PluginBase):
         except ValueError:
             errors.append('max_writes_per_run must be a number, 0 for no '
                           'limit')
+        if self.move_on not in ('albums', 'metadata', 'never'):
+            errors.append('move_on must be albums, metadata or never')
+        if self.move_on == 'metadata' and not self.sidecar_inbox:
+            errors.append('move_on=metadata needs sidecar_inbox')
+        try:
+            if int(self.max_moves_per_run) < 0:
+                raise ValueError()
+        except ValueError:
+            errors.append('max_moves_per_run must be a number, 0 for no '
+                          'limit')
+        try:
+            if int(self.faces_restore_after) < 0:
+                raise ValueError()
+        except ValueError:
+            errors.append('faces_restore_after_minutes must be a number of '
+                          'minutes')
         if self.sync_faces and not self.sync_people:
             errors.append('sync_faces needs sync_people')
         if self.sidecar_inbox and self.owner_uid() is None:
@@ -708,6 +788,8 @@ class Sync(object):
         self.fields = plugin.active_fields()
         # Files written in this run, see max_writes_per_run
         self.writes = 0
+        self.moves = 0
+        self.person_ids = {}
         # Changes for Immich are collected and applied together:
         #  album name -> set of asset IDs, favorite -> set of asset IDs
         self.album_additions = {}
@@ -716,6 +798,7 @@ class Sync(object):
         self.archived = {True: set(), False: set()}
         # asset ID -> (regions of the plugin to write, size of the image)
         self.face_regions = {}
+        self.faces_pending = set()
         self.current_asset_id = None
         # States to save once the changes are applied in Immich
         self.pending = {}
@@ -771,6 +854,7 @@ class Sync(object):
                 'originalPath': asset['originalPath'],
                 'isFavorite': asset.get('isFavorite', False),
                 'livePhotoVideoId': asset.get('livePhotoVideoId'),
+                'createdAt': asset.get('createdAt'),
                 'archived': asset.get('visibility') == 'archive',
                 'people': sorted({
                     person['name'] for person in asset.get('people') or []
@@ -803,6 +887,7 @@ class Sync(object):
                     self.counts['assets'], len(assets)))
 
         self.apply_immich_changes()
+        self.check_pending_moves(assets)
         self.repair_live_photos(assets, user_id)
         # Forget assets which are not in Immich anymore. The state of offline
         #  and trashed assets is kept, Immich restores them with their albums
@@ -832,6 +917,30 @@ class Sync(object):
         changed = self.counts['files_changed'] + self.counts['immich_changed']
         return (self.counts['errors'] == 0, changed)
 
+    #: Seconds after which a move whose asset did not appear is reported.
+    PENDING_MOVE_ALERT = 7 * 24 * 3600
+
+    def check_pending_moves(self, assets):
+        """Forget the moves whose new asset exists, report the others after
+        a week, i.e. when Immich does not scan the library.
+        """
+        pending = self.plugin.db.get('pending_moves') or {}
+        if not pending:
+            return
+        paths = {self.plugin.to_elodie_path(a['originalPath'])
+                 for a in assets.values()}
+        now = time.time()
+        for path, info in list(pending.items()):
+            if path in paths:
+                del pending[path]
+            elif now - info.get('since', now) > self.PENDING_MOVE_ALERT:
+                self.plugin.display(
+                    'Immich did not find the moved file {} in {} days, '
+                    'is its library scanned?'.format(
+                        path, int((now - info['since']) / 86400)))
+        if not constants.dry_run:
+            self.plugin.db.set('pending_moves', pending)
+
     def process_inbox(self, assets):
         """Take the edits Immich wrote to sidecars into the files, see
         elodie.plugins.immich.inbox.
@@ -848,7 +957,8 @@ class Sync(object):
                     os.path.lexists(sidecar + inbox.WORKING_SUFFIX)):
                 continue
             try:
-                if self.take_edit(path, owner_uid, journal, rejected):
+                if self.take_edit(asset_id, path, owner_uid, journal,
+                                  rejected):
                     refresh.add(asset_id)
             except Exception as e:
                 self.counts['errors'] += 1
@@ -865,7 +975,7 @@ class Sync(object):
         if not constants.dry_run:
             self.plugin.db.set('inbox_rejected', rejected)
 
-    def take_edit(self, path, owner_uid, journal, rejected):
+    def take_edit(self, asset_id, path, owner_uid, journal, rejected):
         """Take the edit of one sidecar.
 
         :returns: bool, True if the file was written
@@ -887,6 +997,7 @@ class Sync(object):
             self.counts['deferred'] += 1
             return False
         media = Base.get_class_by_file(path, self.subclasses)
+        destination_before = None
         try:
             if media is None:
                 raise inbox.InboxRejected('is next to a file which is not '
@@ -900,6 +1011,9 @@ class Sync(object):
             if taken is None:
                 return False
             edit, working = taken
+            if (self.plugin.move_on == 'metadata' and
+                    (edit.date is not None or edit.has_position())):
+                destination_before = self.destination_of(path, media)
             try:
                 fields = inbox.apply_edit(media, edit, journal)
             except Exception:
@@ -921,7 +1035,44 @@ class Sync(object):
         self.counts['inbox'] += 1
         self.update_checksum(path)
         self.log('Took {} of {} from Immich'.format(', '.join(fields), path))
+        if destination_before is not None:
+            self.move_for_edit(asset_id, path, destination_before)
         return True
+
+    def destination_of(self, path, media):
+        """The path Elodie's folder structure gives a file for its metadata
+        now, None if it has none."""
+        return self.plugin.filesystem.get_destination_path(
+            path, self.plugin.elodie_library_path, media.get_metadata())
+
+    def move_for_edit(self, asset_id, path, destination_before):
+        """Move a file whose date or place was edited in Immich, if that
+        changes the folder it belongs in. Only a change caused by the edit
+        moves it: a file which is elsewhere for any other reason stays.
+        """
+        limit = int(self.plugin.max_moves_per_run)
+        if limit and self.moves >= limit:
+            self.counts['deferred'] += 1
+            return
+        media = Base.get_class_by_file(path, self.subclasses)
+        destination_after = self.destination_of(path, media)
+        filesystem = self.plugin.filesystem
+        if (destination_after is None or destination_before is None or
+                filesystem.is_same_file(destination_before,
+                                        destination_after)):
+            return
+        video = filesystem.find_live_photo_video(path, media)
+        new_path = self.organize(path, video)
+        if not new_path or new_path == path:
+            return
+        self.moves += 1
+        self.update_checksum(new_path)
+        # Immich sees a new asset, the next runs carry what the file holds
+        #  over to it. The old one is never deleted by the plugin.
+        pending = self.plugin.db.get('pending_moves') or {}
+        pending[new_path] = {'old_asset': asset_id, 'since': int(time.time())}
+        if not constants.dry_run:
+            self.plugin.db.set('pending_moves', pending)
 
     def repair_live_photos(self, assets, user_id):
         """Link the photos of Live Photos to their video again when the video
@@ -1022,7 +1173,9 @@ class Sync(object):
         # A file which could not be written is read and written again after a
         #  while, the failure can have been temporary, i.e. a full disk.
         retry = reported and time.time() >= baseline.get('retry_after', 0)
-        known_fields = baseline is not None and all(
+        restoring = ('faces' in self.fields and (
+            baseline is None or baseline.get('faces_pending')))
+        known_fields = baseline is not None and not restoring and all(
             name in baseline for name in self.fields)
         if (baseline is not None and not retry and known_fields and
                 baseline.get('path') == path and
@@ -1045,6 +1198,8 @@ class Sync(object):
                 return
             file_state = self.read_file_state(media)
 
+        if restoring and media is not None and not isinstance(media, Video):
+            self.restore_faces(asset, media, immich_state)
         merged = merge_states(baseline, file_state, immich_state)
         removed_in_immich = set(file_state['albums']) - set(merged['albums'])
         if baseline is not None and removed_in_immich:
@@ -1060,8 +1215,13 @@ class Sync(object):
             merged['keywords'] = keyword_trees(merged['albums'], people, kept)
             immich_state['keywords'] = merged['keywords']
         if 'faces' in self.fields:
-            merged['faces'] = self.plan_faces(asset_id, path, media,
-                                              file_state, immich_state)
+            if asset_id in self.faces_pending:
+                # The people of the regions are still to be restored in
+                #  Immich, the regions stay
+                merged['faces'] = file_state['faces']
+            else:
+                merged['faces'] = self.plan_faces(
+                    asset_id, path, media, file_state, immich_state)
             immich_state['faces'] = merged['faces']
         new_path = path
         if merged != file_state and writable:
@@ -1110,6 +1270,8 @@ class Sync(object):
         if 'people' in merged:
             # The names which came from Immich, the others are not ours
             new_state['people_ours'] = immich_state['people']
+        if asset_id in self.faces_pending:
+            new_state['faces_pending'] = True
         if not writable:
             new_state['writable'] = False
             retry_after = baseline.get('retry_after') if baseline else None
@@ -1150,6 +1312,93 @@ class Sync(object):
                 r['Name'] for r in media.get_region_info()[1]
                 if r.get('Description') == regions.MARKER and r.get('Name')})
         return state
+
+    def restore_faces(self, asset, media, immich_state):
+        """Give the new asset of a moved or rebuilt file the people of the
+        regions the plugin wrote: a detected face which the region covers is
+        named, a region without one becomes a face of its own. Only done
+        once Immich had time to detect the faces.
+        """
+        asset_id = asset['id']
+        self.faces_pending.discard(asset_id)
+        size, listed = media.get_region_info()
+        mine = [r for r in listed if r.get('Description') == regions.MARKER
+                and r.get('Name') and r.get('Area')]
+        have = {name.lower() for name in immich_state.get('people', [])}
+        missing = [r for r in mine if r['Name'].lower() not in have]
+        if not missing or size is None or size != media.get_image_size():
+            return
+        if self.asset_age_minutes(asset) < int(
+                self.plugin.faces_restore_after):
+            self.faces_pending.add(asset_id)
+            return
+        orientation = media.get_orientation()
+        detected = [f for f in self.client.get_faces(asset_id)
+                    if not f.get('person')]
+        named = set()
+        for region in missing:
+            try:
+                person_id = self.person_id(region['Name'])
+                box = regions.region_to_face_box(region, size, orientation)
+                match = self.covering_face(detected, box)
+                if match is not None:
+                    detected.remove(match)
+                    self.client.name_face(match['id'], person_id)
+                else:
+                    self.client.create_face(asset_id, person_id, box)
+                named.add(region['Name'])
+            except ImmichError as e:
+                self.counts['errors'] += 1
+                self.plugin.display('Could not restore the face of {} on {}: '
+                                    '{}'.format(region['Name'],
+                                                asset['originalPath'], e))
+        if named:
+            self.counts['immich_changed'] += 1
+            immich_state['people'] = sorted(
+                set(immich_state.get('people', [])) | named)
+
+    @staticmethod
+    def asset_age_minutes(asset):
+        created = asset.get('createdAt')
+        if not created:
+            return float('inf')
+        try:
+            moment = datetime.datetime.fromisoformat(
+                created.replace('Z', '+00:00'))
+        except ValueError:
+            return float('inf')
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=datetime.timezone.utc)
+        return (datetime.datetime.now(datetime.timezone.utc) -
+                moment).total_seconds() / 60.0
+
+    def person_id(self, name):
+        """The ID of the person with a name, created if there is none."""
+        key = name.lower()
+        if key not in self.person_ids:
+            person_id = self.client.find_person(name)
+            if person_id is None:
+                person_id = self.client.create_person(name)
+            self.person_ids[key] = person_id
+        return self.person_ids[key]
+
+    @staticmethod
+    def covering_face(faces, box):
+        """The detected face which more than half of the region covers."""
+        width, height, x, y, w, h = box
+        area = float(w * h) or 1.0
+        for face in faces:
+            # Faces are in the pixels of their own image size
+            scale_x = width / float(face['imageWidth'] or width)
+            scale_y = height / float(face['imageHeight'] or height)
+            left = max(x, face['boundingBoxX1'] * scale_x)
+            top = max(y, face['boundingBoxY1'] * scale_y)
+            right = min(x + w, face['boundingBoxX2'] * scale_x)
+            bottom = min(y + h, face['boundingBoxY2'] * scale_y)
+            if right > left and bottom > top and (
+                    (right - left) * (bottom - top) / area > 0.5):
+                return face
+        return None
 
     def plan_faces(self, asset_id, path, media, file_state, immich_state):
         """The names of the faces whose regions the file should have. The
@@ -1228,9 +1477,16 @@ class Sync(object):
         self.update_checksum(path)
         if video:
             self.update_checksum(video)
-        if not albums_changed:
+        if not albums_changed or self.plugin.move_on == 'never':
             return path
+        return self.organize(path, video)
 
+    def organize(self, path, video=None):
+        """Move a file to the folder its metadata gives it, with the video of
+        its Live Photo.
+
+        :returns: str path of the file afterwards, None on errors
+        """
         # The album can be part of the folder, Elodie moves the file there.
         #  Elodie reports it as a failure when the file is there already.
         filesystem = self.plugin.filesystem

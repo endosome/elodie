@@ -1,5 +1,6 @@
 # Tests of the Immich plugin against a fake Immich. The tests in
 #  immich_integration_test.py run against a real Immich.
+import datetime
 import itertools
 import os
 import shutil
@@ -51,6 +52,7 @@ class FakeImmich(object):
         #  when assets change while its offset based pages are read
         self.skip_in_album_search = set()
         self.skip_in_search = set()
+        self.persons = {}  # lower case name -> person ID
 
     def scan(self):
         own = [a for a in self.assets.values() if a['ownerId'] == 'me']
@@ -80,7 +82,8 @@ class FakeImmich(object):
         asset_id = 'asset-%d' % next(self.ids)
         self.assets[asset_id] = {
             'id': asset_id, 'originalPath': path, 'isFavorite': False, 'ownerId': owner,
-            'isOffline': False, 'isTrashed': False, 'visibility': 'timeline'}
+            'isOffline': False, 'isTrashed': False, 'visibility': 'timeline',
+            'createdAt': '2020-01-01T00:00:00.000Z'}
         return self.assets[asset_id]
 
     # Helpers for the tests
@@ -154,6 +157,35 @@ class FakeImmich(object):
         self.requests.append(('set_live_photo_video', asset_id, video_id))
         if not constants.dry_run:
             self.assets[asset_id]['livePhotoVideoId'] = video_id
+
+    def find_person(self, name):
+        self.requests.append(('find_person', name))
+        return self.persons.get(name.lower())
+
+    def create_person(self, name):
+        self.requests.append(('create_person', name))
+        self.persons[name.lower()] = 'person-' + name.lower().replace(' ', '-')
+        return self.persons[name.lower()]
+
+    def create_face(self, asset_id, person_id, box):
+        self.requests.append(('create_face', asset_id, person_id, box))
+        name = [n for n, i in self.persons.items() if i == person_id][0]
+        asset = self.assets[asset_id]
+        image_width, image_height, x, y, w, h = box
+        asset.setdefault('faces', []).append(
+            {'id': 'face-%d' % next(self.ids), 'imageWidth': image_width, 'imageHeight': image_height,
+             'boundingBoxX1': x, 'boundingBoxY1': y, 'boundingBoxX2': x + w, 'boundingBoxY2': y + h,
+             'person': {'id': person_id, 'name': name.title(), 'isHidden': False}})
+        asset['people'] = [dict(f['person']) for f in asset['faces'] if f['person']]
+
+    def name_face(self, face_id, person_id):
+        self.requests.append(('name_face', face_id, person_id))
+        name = [n for n, i in self.persons.items() if i == person_id][0]
+        for asset in self.assets.values():
+            for f in asset.get('faces', []):
+                if f['id'] == face_id:
+                    f['person'] = {'id': person_id, 'name': name.title(), 'isHidden': False}
+                    asset['people'] = [dict(x['person']) for x in asset['faces'] if x['person']]
 
     def get_faces(self, asset_id):
         self.requests.append(('get_faces', asset_id))
@@ -1638,3 +1670,140 @@ def test_regions_are_left_alone_when_another_program_wrote_them_for_another_size
 def test_sync_faces_needs_sync_people(library, immich):
     configure(sync_faces='yes')
     assert 'sync_faces needs sync_people' in Immich().check_config()
+
+
+# Moves for edits, and the faces of regions on the new asset
+def photo_with_dates(library, name, date='2015:12:05 00:59:26'):
+    path = create_photo(library, name)
+    ExifTool().set_tags({'EXIF:DateTimeOriginal': date, 'EXIF:CreateDate': date}, path)
+    return path
+
+
+def test_an_edit_of_the_date_moves_the_file_and_the_new_asset_gets_its_state(library, immich):
+    path = photo_with_dates(library, 'a.jpg')
+    immich.scan()
+    immich.asset_for('a.jpg')['isFavorite'] = True
+    run_batch(immich)
+    enable_inbox()
+    configure(move_on='metadata')
+    sidecar = make_sidecar(path, DateTimeOriginal='2025-01-02T08:15:00.000+01:00')
+
+    run_batch(immich)
+
+    moved = find_file(library, 'a.jpg')
+    assert '2025-01-Jan' in moved and moved != path and not os.path.exists(path)
+    assert not os.path.exists(sidecar)
+    assert tuple(Photo(moved).get_date_taken())[:6] == (2025, 1, 2, 8, 15, 0)
+    assert Immich().db.get('pending_moves')[moved]['old_asset'] == immich.asset_for('a.jpg')['id']
+
+    # Immich scans: a new asset with nothing. The file brings the favorite back
+    immich.scan()
+    run_batch(immich)
+    assert immich.asset_for('a.jpg')['originalPath'].endswith('/' + os.path.basename(moved))
+    assert '/2025-01-Jan/' in immich.asset_for('a.jpg')['originalPath']
+    assert immich.asset_for('a.jpg')['isFavorite'] is True
+    assert not Immich().db.get('pending_moves')
+
+
+def test_a_file_is_not_moved_for_a_date_edit_unless_move_on_is_metadata(library, immich):
+    path = photo_with_dates(library, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    make_sidecar(path, DateTimeOriginal='2025-01-02T08:15:00.000+01:00')
+    run_batch(immich)
+    assert find_file(library, 'a.jpg') == path
+    assert Photo(path).get_date_taken()[0] == 2025
+
+
+def test_a_file_in_another_folder_for_other_reasons_stays_when_only_the_description_is_edited(library, immich):
+    path = photo_with_dates(library, 'a.jpg')
+    odd = os.path.join(library, 'odd')
+    os.makedirs(odd)
+    shutil.move(path, os.path.join(odd, 'a.jpg'))
+    path = os.path.join(odd, 'a.jpg')
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    configure(move_on='metadata')
+    make_sidecar(path, Description='x')
+    run_batch(immich)
+    assert find_file(library, 'a.jpg') == path
+    assert Photo(path).get_description() == 'x'
+
+
+def test_max_moves_per_run(library, immich):
+    paths = [photo_with_dates(library, '%d.jpg' % i) for i in range(3)]
+    immich.scan()
+    run_batch(immich)
+    enable_inbox()
+    configure(move_on='metadata', max_moves_per_run=2)
+    for p in paths:
+        make_sidecar(p, DateTimeOriginal='2025-01-02T08:15:00.000+01:00')
+    run_batch(immich)
+    assert sum('2025-01-Jan' in f for f in [find_file(library, '%d.jpg' % i) for i in range(3)]) == 2
+    # The edit itself was taken for all of them
+    assert [tuple(Photo(find_file(library, '%d.jpg' % i)).get_date_taken())[0] for i in range(3)] == [2025] * 3
+
+
+def test_move_on_needs_the_inbox_and_a_known_value(library, immich):
+    configure(move_on='metadata')
+    assert 'move_on=metadata needs sidecar_inbox' in Immich().check_config()
+
+
+def test_faces_of_the_regions_are_restored_on_a_new_asset(library, immich):
+    path = create_photo(library, 'a.jpg')
+    ExifTool().set_tags({'EXIF:Orientation': 6}, path)
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes', faces_restore_after_minutes=0)
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240), face('Bob', 600, 400, 800, 560))
+    run_batch(immich)
+    found = find_file(library, 'a.jpg')
+    assert [r['Name'] for r in Photo(found).get_region_info()[1]] == ['Ann', 'Bob']
+
+    # A new asset without people: Immich detected an unnamed face where Ann is
+    asset = immich.asset_for('a.jpg')
+    immich.assets.pop(asset['id'])
+    new = immich.add_asset(asset['originalPath'])
+    new['faces'] = [dict(face(None, 100, 80, 300, 240), id='detected-1')]
+    new['people'] = []
+    state = Immich().load_state()
+    state.pop(asset['id'])
+    Immich().save_state(state)
+
+    run_batch(immich)
+
+    requests = [r for r in immich.requests if r[0] in ('name_face', 'create_face')]
+    assert [r[0] for r in requests] == ['name_face', 'create_face']
+    assert requests[0][1] == 'detected-1'
+    assert sorted(p['name'] for p in immich.asset_for('a.jpg')['people']) == ['Ann', 'Bob']
+    # The next run has nothing to restore
+    immich.requests.clear()
+    run_batch(immich)
+    assert not [r for r in immich.requests if r[0] in ('name_face', 'create_face', 'create_person')]
+
+
+def test_faces_are_only_restored_once_immich_had_time_to_detect_them(library, immich):
+    path = create_photo(library, 'a.jpg')
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes')    # 60 minutes
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240))
+    run_batch(immich)
+    asset = immich.asset_for('a.jpg')
+    immich.assets.pop(asset['id'])
+    new = immich.add_asset(asset['originalPath'])
+    new['createdAt'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    state = Immich().load_state()
+    state.pop(asset['id'])
+    Immich().save_state(state)
+
+    run_batch(immich)
+    assert not [r for r in immich.requests if r[0] == 'create_face']
+    assert Immich().load_state()[new['id']]['faces_pending'] is True
+    # The regions stay in the file meanwhile
+    assert [r['Name'] for r in Photo(find_file(library, 'a.jpg')).get_region_info()[1]] == ['Ann']
+
+    new['createdAt'] = '2020-01-01T00:00:00.000Z'
+    run_batch(immich)
+    assert [r for r in immich.requests if r[0] == 'create_face']
+    assert 'faces_pending' not in Immich().load_state()[new['id']]

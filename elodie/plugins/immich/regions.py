@@ -44,6 +44,46 @@ def to_stored(x, y, w, h, orientation):
     return x, y, w, h
 
 
+def to_shown(x, y, w, h, orientation):
+    """The inverse of to_stored(): a box of the stored image in the image as
+    it is shown, like Immich reads regions."""
+    if orientation == 2:
+        x = 1 - x
+    elif orientation == 3:
+        x, y = 1 - x, 1 - y
+    elif orientation == 4:
+        y = 1 - y
+    elif orientation == 5:
+        x, y = y, x
+    elif orientation == 6:
+        x, y = 1 - y, x
+    elif orientation == 7:
+        x, y = 1 - y, 1 - x
+    elif orientation == 8:
+        x, y = y, 1 - x
+    if orientation in SIDEWARDS:
+        w, h = h, w
+    return x, y, w, h
+
+
+def region_to_face_box(region, size, orientation=1):
+    """The box of a region in pixels of the image as it is shown.
+
+    :param tuple size: Width and height of the stored image.
+    :returns: tuple of (image width, image height, x, y, width, height)
+    """
+    area = region['Area']
+    x, y, w, h = to_shown(float(area['X']), float(area['Y']),
+                          float(area['W']), float(area['H']), orientation)
+    width, height = size
+    if orientation in SIDEWARDS:
+        width, height = height, width
+    return (width, height,
+            int(round((x - w / 2.0) * width)),
+            int(round((y - h / 2.0) * height)),
+            int(round(w * width)), int(round(h * height)))
+
+
 def face_to_region(face, name, orientation=1):
     """The MWG region of a face of Immich.
 

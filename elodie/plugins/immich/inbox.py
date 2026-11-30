@@ -32,11 +32,13 @@ MAX_SIDECAR_SIZE = 64 * 1024
 WORKING_SUFFIX = '.elodie-inbox'
 
 #: The tags Immich writes (metadata.service.ts, handleSidecarWrite), as
-#: ExifTool names them with the group of its first family.
+#: ExifTool names them with the group of its first family. Writing
+#: DateTimeOriginal to an XMP file also writes photoshop:DateCreated, which a
+#: real Immich 3.4.0 sidecar showed (tests/files/plugins/immich-sidecar-v3.4.0.xmp).
 IMMICH_TAGS = frozenset([
     'XMP:Description', 'XMP:ImageDescription', 'XMP:DateTimeOriginal',
-    'XMP:GPSLatitude', 'XMP:GPSLongitude', 'XMP:Rating', 'XMP:TagsList',
-    'XMP:XMPToolkit',
+    'XMP:DateCreated', 'XMP:GPSLatitude', 'XMP:GPSLongitude', 'XMP:Rating',
+    'XMP:TagsList', 'XMP:XMPToolkit',
 ])
 
 #: Groups of the information ExifTool adds about the file itself.

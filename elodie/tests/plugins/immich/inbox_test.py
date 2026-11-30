@@ -215,3 +215,17 @@ def test_a_description_with_ExifTool_arguments_is_only_a_description(tmp_path):
 
     assert Photo(original).get_description() == hostile
     assert Photo(original).get_title() is None
+
+
+def test_a_sidecar_written_by_immich_3_4_0_is_read(tmp_path):
+    # Written by a real Immich 3.4.0 for an edit of description, position and
+    #  date through the API; it also has photoshop:DateCreated
+    sidecar = str(tmp_path / 'a.jpg.xmp')
+    shutil.copyfile(helper.get_file('plugins/immich-sidecar-v3.4.0.xmp'), sidecar)
+
+    edit = inbox.read_sidecar(sidecar, UID)
+
+    assert edit.description == 'Café on the beach'
+    assert (edit.date, edit.offset) == (datetime.datetime(2025, 1, 2, 8, 15), '+01:00')
+    assert (edit.latitude, edit.longitude) == (pytest.approx(-33.8688, abs=1e-4), pytest.approx(151.2093, abs=1e-4))
+    assert edit.tags is None

@@ -8,6 +8,7 @@ import shutil
 import time
 import datetime
 
+import unittest.mock as mock
 import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))))
@@ -69,6 +70,22 @@ def test_get_coordinate_longitude():
     coordinate = video.get_coordinate('longitude')
 
     assert coordinate == -119.9558, coordinate
+
+@pytest.mark.parametrize('tags,latitude,longitude', [
+    # ExifTool gives XMP and Composite positions signed: an EXIF reference
+    #  next to them must not turn them around
+    ({'XMP:GPSLatitude': -33.8688, 'XMP:GPSLongitude': -58.3816,
+      'EXIF:GPSLatitudeRef': 'S', 'EXIF:GPSLongitudeRef': 'W'}, -33.8688, -58.3816),
+    ({'Composite:GPSLatitude': -33.8688, 'Composite:GPSLongitude': 151.2093,
+      'EXIF:GPSLatitudeRef': 'S', 'EXIF:GPSLongitudeRef': 'E'}, -33.8688, 151.2093),
+    ({'XMP:GPSLatitude': 48.8566, 'XMP:GPSLongitude': 2.3522,
+      'EXIF:GPSLatitudeRef': 'N', 'EXIF:GPSLongitudeRef': 'E'}, 48.8566, 2.3522),
+])
+def test_get_coordinate_is_not_turned_around_by_an_exif_reference(tags, latitude, longitude):
+    video = Video(helper.get_file('video.mov'))
+    with mock.patch.object(video, 'get_exiftool_attributes', return_value=tags):
+        assert video.get_coordinate('latitude') == latitude
+        assert video.get_coordinate('longitude') == longitude
 
 def test_get_date_taken():
     video = Video(helper.get_file('video.mov'))

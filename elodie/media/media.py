@@ -111,15 +111,17 @@ class Media(Base):
             # http://u88.n24.queensu.ca/exiftool/forum/index.php/topic,7952.0.html  # noqa
             this_coordinate = float(exif[key])
 
-            # TODO: verify that we need to check ref key
-            #   when self.set_gps_ref != True
+            # Only EXIF stores the position without its sign, ExifTool gives
+            #  XMP and Composite positions signed: a reference must not turn
+            #  those around (videos read them)
+            signed = not key.startswith('EXIF:')
             if type == 'latitude' and key in self.latitude_keys:
-                if self.latitude_ref_key in exif and \
+                if not signed and self.latitude_ref_key in exif and \
                         exif[self.latitude_ref_key] == 'S':
                     direction_multiplier = -1.0
                 return this_coordinate * direction_multiplier
             elif type == 'longitude' and key in self.longitude_keys:
-                if self.longitude_ref_key in exif and \
+                if not signed and self.longitude_ref_key in exif and \
                         exif[self.longitude_ref_key] == 'W':
                     direction_multiplier = -1.0
                 return this_coordinate * direction_multiplier

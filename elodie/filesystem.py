@@ -201,6 +201,21 @@ class FileSystem(object):
         """
         return os.getcwd()
 
+    def name_part(self, value):
+        """A metadata value (title, album, ...) as get_file_name() puts it
+        into a file name, before the capitalization of the whole name.
+        """
+        value = re.sub(self.whitespace_regex, '-', value.strip())
+        # A / in a title must not make a folder
+        return re.sub(r'[/\\]', '-', value)
+
+    def capitalize_name(self, name):
+        """A file name in the capitalization of [File] capitalization."""
+        config = load_config()
+        if('File' in config and 'capitalization' in config['File'] and config['File']['capitalization'] == 'upper'):
+            return name.upper()
+        return name.lower()
+
     def get_file_name(self, metadata):
         """Generate file name for a photo or video using its metadata.
 
@@ -253,7 +268,7 @@ class FileSystem(object):
                     break
                 elif part in ('album', 'extension', 'title'):
                     if metadata[part]:
-                        this_value = re.sub(self.whitespace_regex, '-', metadata[part].strip())
+                        this_value = self.name_part(metadata[part])
                         break
                 elif part == 'original_name':
                     # First we check if we have metadata['original_name'].
@@ -305,12 +320,7 @@ class FileSystem(object):
                     name,
                 )
 
-        config = load_config()
-
-        if('File' in config and 'capitalization' in config['File'] and config['File']['capitalization'] == 'upper'):
-            return name.upper()
-        else:
-            return name.lower()
+        return self.capitalize_name(name)
 
     def get_file_name_definition(self):
         """Returns a list of folder definitions.

@@ -698,6 +698,70 @@ def test_update_title_twice(file_name, media_class):
     assert title == 'Second Title', title
 
 @mock.patch('elodie.constants.dry_run', False)
+@pytest.mark.parametrize('file_name', ['plain.jpg', 'valid.txt'])
+@pytest.mark.parametrize('first_title,first_in_name', [
+    ('Hello, World!', 'hello,-world!'),
+    ("Mom's Day", "mom's-day"),
+    (u'Zażółć gęślą', u'zażółć-gęślą'),
+])
+def test_update_title_twice_with_punctuation(first_title, first_in_name, file_name):
+    # The old title is taken out of the name the way get_file_name() put it
+    #  in, punctuation and all. A text file has no original name in it, its
+    #  name is built from the current one.
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+
+    origin = os.path.join(folder, file_name)
+    shutil.copyfile(helper.get_file(file_name), origin)
+    dest_path = elodie.import_file(origin, folder_destination, False, False, False)
+    extension = os.path.splitext(file_name)[1]
+
+    runner = CliRunner()
+    result1 = runner.invoke(elodie._update, ['--title', first_title, dest_path])
+    first = [os.path.join(d, f) for d, _, fs in os.walk(folder_destination) for f in fs]
+    result2 = runner.invoke(elodie._update, ['--title', 'Second Title', first[0]])
+    second = [os.path.join(d, f) for d, _, fs in os.walk(folder_destination) for f in fs]
+
+    shutil.rmtree(folder)
+    shutil.rmtree(folder_destination)
+
+    assert result1.exit_code == 0, result1.output
+    assert result2.exit_code == 0, result2.output
+    assert os.path.basename(first[0]).endswith('-%s%s' % (first_in_name, extension)), first
+    assert len(second) == 1, second
+    assert os.path.basename(second[0]).endswith('-second-title' + extension), second
+    assert first_in_name not in os.path.basename(second[0]), second
+
+@mock.patch('elodie.constants.dry_run', False)
+@pytest.mark.parametrize('old_title,old_in_name', [
+    ('Hello, World!', 'hello,-world!'),
+    ("Mom's Day", "mom's-day"),
+])
+def test_update_title_of_a_file_without_an_original_name(old_title, old_in_name):
+    # A file of an older Elodie has no original name in it: the new name is
+    #  built from the current one, which must lose the old title as
+    #  get_file_name() wrote it
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+
+    origin = os.path.join(folder, 'plain.jpg')
+    shutil.copyfile(helper.get_file('plain.jpg'), origin)
+    dest_path = elodie.import_file(origin, folder_destination, False, False, False)
+    legacy = os.path.join(os.path.dirname(dest_path), '2015-12-05_00-59-26-plain-%s.jpg' % old_in_name)
+    os.rename(dest_path, legacy)
+    ExifTool().execute(b'-overwrite_original', b'-XMP:OriginalFileName=',
+                       ('-XMP:Title=%s' % old_title).encode(), legacy.encode())
+
+    result = CliRunner().invoke(elodie._update, ['--title', 'Second Title', legacy])
+    files = [f for _, _, fs in os.walk(folder_destination) for f in fs]
+
+    shutil.rmtree(folder)
+    shutil.rmtree(folder_destination)
+
+    assert result.exit_code == 0, result.output
+    assert files == ['2015-12-05_00-59-26-plain-second-title.jpg'], files
+
+@mock.patch('elodie.constants.dry_run', False)
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-update-combined-placeholders' % gettempdir())
 def test_update_time_with_placeholders_combined_in_one_folder(mock_get_config_file):
     # update finds the root of the library by the number of folders gh-534

@@ -2,7 +2,6 @@
 
 import os
 import functools
-import re
 import signal
 import sys
 import traceback
@@ -699,9 +698,9 @@ def update_media(media, current_file, destination, album, location, time,
             log.error('Failed to update title of %s' % current_file)
             return None
         if original_title:
-            # @TODO: We should move this to a shared method since
-            # FileSystem.get_file_name() does it too.
-            original_title = re.sub(r'\W+', '-', original_title.lower())
+            # As FileSystem.get_file_name() wrote it into the name
+            original_title = FILESYSTEM.capitalize_name(
+                FILESYSTEM.name_part(original_title))
             original_base_name = metadata['base_name']
             remove_old_title_from_name = True
 

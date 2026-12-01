@@ -300,6 +300,26 @@ def test_get_file_name_with_title():
 
     assert file_name == helper.path_tz_fix('2015-12-05_00-59-26-with-title-some-title.jpg'), file_name
 
+@pytest.mark.parametrize('title,expected', [
+    ('Some Title', 'some-title'),
+    ('  tabs\tand\nnew lines  ', 'tabs-and-new-lines'),
+    ('Hello, World!', 'hello,-world!'),
+    ("Mom's Day", "mom's-day"),
+    ('a/b\\c', 'a-b-c'),
+    (u'Zażółć Gęślą', u'zażółć-gęślą'),
+    ('UPPER case', 'upper-case'),
+])
+def test_get_file_name_with_titles_is_unchanged(title, expected):
+    # update --title takes an old title out of the name with the same
+    #  helpers: the names of existing files must stay as they are
+    filesystem = FileSystem()
+    metadata = Photo(helper.get_file('plain.jpg')).get_metadata()
+    metadata['title'] = title
+    file_name = filesystem.get_file_name(metadata)
+
+    assert file_name == helper.path_tz_fix('2015-12-05_00-59-26-plain-%s.jpg' % expected), file_name
+    assert filesystem.capitalize_name(filesystem.name_part(title)) == expected
+
 def test_get_file_name_with_original_name_exif():
     filesystem = FileSystem()
     media = Photo(helper.get_file('with-filename-in-exif.jpg'))

@@ -338,12 +338,13 @@ class ImmichApiClient(object):
             'x': x, 'y': y, 'width': width, 'height': height})
 
     def name_face(self, face_id, person_id):
-        """Give a detected face to a person, needs face.update."""
+        """Give a detected face to a person, needs face.update. Immich takes
+        the person in the path and the face in the body."""
         if constants.dry_run:
             print('[DRY-RUN][Immich] Would name face {}'.format(face_id))
             return
-        self._request('PUT', '/faces/{}'.format(face_id),
-                      json={'id': person_id})
+        self._request('PUT', '/faces/{}'.format(person_id),
+                      json={'id': face_id})
 
     def get_faces(self, asset_id):
         """The faces of an asset with their people and boxes. Needs the
@@ -1690,8 +1691,10 @@ class Sync(object):
             self.faces_pending.add(asset_id)
             return
         orientation = media.get_orientation()
+        # Facial recognition puts most detected faces into people without a
+        #  name before this runs; such a face is as free as one without any.
         detected = [f for f in self.client.get_faces(asset_id)
-                    if not f.get('person')]
+                    if not ((f.get('person') or {}).get('name') or '').strip()]
         named = set()
         for region in missing:
             try:

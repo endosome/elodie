@@ -790,6 +790,16 @@ def test_client_does_not_retry_client_errors_or_creating_albums(sleep):
     # A request which timed out may have created the album
     assert request.call_count == 1
 
+def test_client_names_a_face_with_the_person_in_the_path():
+    # Immich's PUT /faces/{id} takes the person in the path and the face in
+    #  the body; the other way round it answers 400.
+    client = ImmichApiClient('http://immich.test/api', 'key')
+    with mock.patch.object(client.session, 'request', return_value=response(200, {'id': 'person-1'})) as request:
+        client.name_face('face-1', 'person-1')
+
+    assert request.call_args[0][:2] == ('PUT', 'http://immich.test/api/faces/person-1')
+    assert request.call_args[1]['json'] == {'id': 'face-1'}
+
 def test_client_sends_the_api_key():
     client = ImmichApiClient('http://immich.test/api', 'secret')
     assert client.session.headers['x-api-key'] == 'secret'
@@ -1966,6 +1976,30 @@ def test_faces_of_the_regions_are_restored_on_a_new_asset(library, immich):
     immich.requests.clear()
     run_batch(immich)
     assert not [r for r in immich.requests if r[0] in ('name_face', 'create_face', 'create_person')]
+
+
+def test_a_detected_face_in_a_person_without_a_name_is_named(library, immich):
+    # Facial recognition clusters the detected faces into unnamed people before
+    #  the plugin runs: a second face for Ann was added on a real Immich.
+    create_photo(library, 'a.jpg')
+    immich.scan()
+    configure(sync_people='yes', sync_faces='yes', faces_restore_after_minutes=0)
+    faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240))
+    run_batch(immich)
+    asset = immich.asset_for('a.jpg')
+    immich.assets.pop(asset['id'])
+    new = immich.add_asset(asset['originalPath'])
+    new['faces'] = [dict(face('', 100, 80, 300, 240), id='detected-1')]
+    new['people'] = []
+    state = Immich().load_state()
+    state.pop(asset['id'])
+    Immich().save_state(state)
+
+    run_batch(immich)
+
+    requests = [r for r in immich.requests if r[0] in ('name_face', 'create_face')]
+    assert [r[:2] for r in requests] == [('name_face', 'detected-1')]
+    assert [p['name'] for p in immich.asset_for('a.jpg')['people']] == ['Ann']
 
 
 def test_faces_are_only_restored_once_immich_had_time_to_detect_them(library, immich):

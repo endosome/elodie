@@ -159,17 +159,29 @@ def test_lookup_with_invalid_location():
     # Return None for FALLBACK sources (invalid locations)
     assert res is None, res
 
+# MapQuest no longer answers in English for these coordinates (gh-425), so
+#  the request is checked instead of the answer.
+@mock.patch('elodie.geolocation.__KEY__', 'key')
 @mock.patch('elodie.geolocation.__PREFER_ENGLISH_NAMES__', True)
 def test_lookup_with_prefer_english_names_true():
-    pytest.skip("gh-425 MapQuest API no longer supports prefer_english_names.")
-    res = geolocation.lookup(lat=55.66333, lon=37.61583)
-    assert res['address']['city'] == 'Nagorny District', res
+    with mock.patch('elodie.geolocation._get') as get:
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = {'info': {'statuscode': 400}}
+        geolocation.lookup(lat=55.66333, lon=37.61583)
+    url, headers = get.call_args[0]
+    assert 'locale=en_US' in url, url
+    assert headers.get('Accept-Language', '').startswith('en'), headers
 
+@mock.patch('elodie.geolocation.__KEY__', 'key')
 @mock.patch('elodie.geolocation.__PREFER_ENGLISH_NAMES__', False)
 def test_lookup_with_prefer_english_names_false():
-    pytest.skip("gh-425 MapQuest API no longer supports prefer_english_names.")
-    res = geolocation.lookup(lat=55.66333, lon=37.61583)
-    assert res['address']['city'] == u'\u041d\u0430\u0433\u043e\u0440\u043d\u044b\u0439 \u0440\u0430\u0439\u043e\u043d', res
+    with mock.patch('elodie.geolocation._get') as get:
+        get.return_value.status_code = 200
+        get.return_value.json.return_value = {'info': {'statuscode': 400}}
+        geolocation.lookup(lat=55.66333, lon=37.61583)
+    url, headers = get.call_args[0]
+    assert 'locale=' not in url, url
+    assert 'Accept-Language' not in headers, headers
 
 @mock.patch('elodie.constants.debug', True)
 @mock.patch('elodie.geolocation.__KEY__', 'key')

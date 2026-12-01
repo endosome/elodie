@@ -26,7 +26,6 @@ if(typeof(require) === 'function') {
   });
   ipc.on('update-config-status', function(args) {
     if(args) {
-      // @TODO: We should really handle this in the nodejs code.
       handlers.removeProgressIcons();
       location.href = 'index.html';
     } else {

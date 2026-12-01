@@ -282,7 +282,7 @@ def place_name(lat, lon):
     lookup_place_name = normalize_place_name(lookup_place_name)
     if(lookup_place_name):
         db.add_location(lat, lon, lookup_place_name)
-        # TODO: Maybe this should only be done on exit and not for every write.
+        # Written every few changes and at exit, not for each place
         db.update_location_db(periodically=True)
 
     if('default' not in lookup_place_name):

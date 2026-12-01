@@ -57,6 +57,9 @@ I'm not going to go into how you can automate this process but much of it is cov
 * [My Automated Photo Workflow using Google Photos and Elodie](https://medium.com/swlh/my-automated-photo-workflow-using-google-photos-and-elodie-afb753b8c724)
 * [One Year of Using an Automated Photo Organization and Archiving Workflow](https://artplusmarketing.com/one-year-of-using-an-automated-photo-organization-and-archiving-workflow-89cf9ad7bddf)
 
+## Tests
+The plugin's tests upload to a real Google Photos account with credentials shared in the repository, and fail when Google's quota for concurrent writes is exceeded (HTTP 429). They are skipped (`elodie/tests/plugins/googlephotos/googlephotos_test.py` and `test_cli_batch_plugin_googlephotos` in `elodie/tests/elodie_test.py`), so nothing checks the plugin automatically. To run them, remove the skip and point the tests at an account of your own.
+
 ## Credits
 Elodie is an open source project with many [contributors](https://github.com/jmathai/elodie/graphs/contributors) and [users](https://github.com/jmathai/elodie/stargazers) who have reported lots of [bugs and feature requests](https://github.com/jmathai/elodie/issues?utf8=%E2%9C%93&q=).
 

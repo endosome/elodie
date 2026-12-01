@@ -363,6 +363,27 @@ class ImmichApiClient(object):
                 'visibility': 'archive' if archived else 'timeline',
             })
 
+    def get_stacks(self):
+        """All stacks of the user with their assets. Needs stack.read.
+
+        :returns: list of stack dicts
+        """
+        return self._request('GET', '/stacks') or []
+
+    def create_stack(self, asset_ids):
+        """Stack assets, the first one is shown for the stack. Immich merges
+        the stacks whose primary asset is among them into the new one. Needs
+        stack.create.
+
+        :returns: dict of the stack, None in dry-run mode
+        """
+        if constants.dry_run:
+            print('[DRY-RUN][Immich] Would stack {} assets'.format(
+                len(asset_ids)))
+            return None
+        return self._request('POST', '/stacks', retry=False,
+                             json={'assetIds': list(asset_ids)})
+
     def search_assets(self, search_filter, with_people=False):
         """Search for assets, following all pages of the results.
 
@@ -414,6 +435,11 @@ class Immich(PluginBase):
     sync_archive:
         yes to store which photos are archived in Immich (XMP-elodie:Archived)
         and to archive new photos which have the mark, 'no' by default.
+    sync_stacks:
+        yes to store the stacks of Immich in the photos (XMP-elodie:Stack, a
+        key the photos of a stack share, and XMP-elodie:StackPrimary) and to
+        stack new photos which have the same key again, 'no' by default.
+        Needs the permissions stack.read and stack.create.
     sync_keywords:
         yes to store albums as the tags Albums/<name> and, with sync_people,
         people as People/<name> in the photos' tag lists, 'no' by default.
@@ -493,6 +519,7 @@ class Immich(PluginBase):
         self.sidecar_inbox = self._flag(config.get('sidecar_inbox'))
         self.sync_people = self._flag(config.get('sync_people'))
         self.sync_archive = self._flag(config.get('sync_archive'))
+        self.sync_stacks = self._flag(config.get('sync_stacks'))
         self.sync_faces = self._flag(config.get('sync_faces'))
         self.sync_manifest = self._flag(config.get('sync_manifest'))
         self.carry_over_links = self._flag(config.get('carry_over_links'))
@@ -524,6 +551,8 @@ class Immich(PluginBase):
             fields.append('faces')
         if self.sync_archive:
             fields.append('archived')
+        if self.sync_stacks:
+            fields.append('stack')
         if self.sync_keywords:
             fields.append('keywords')
         return fields
@@ -762,6 +791,14 @@ def merge_archived(baseline, file_value, immich_value):
     return immich_value
 
 
+def merge_stack(baseline, file_value, immich_value):
+    """Immich is the source. The stack of a file which was not synced yet
+    and is in no stack in Immich is restored there."""
+    if baseline is UNKNOWN:
+        return immich_value or file_value
+    return immich_value
+
+
 #: The fields of the state of an asset and how each one is merged. A new field
 #: is added here, its entries of earlier versions lack it (see UNKNOWN). The
 #: tag trees ('keywords') follow from the other fields, see Sync.sync_asset.
@@ -770,6 +807,7 @@ FIELDS = {
     'favorite': merge_favorite,
     'people': merge_people,
     'archived': merge_archived,
+    'stack': merge_stack,
 }
 
 #: The key of the baseline a field is merged with, where it is not the
@@ -868,6 +906,18 @@ class Sync(object):
         self.album_removals = {}
         self.favorites = {True: set(), False: set()}
         self.archived = {True: set(), False: set()}
+        # Stacks: asset ID -> [key, primary] in Immich, the key of each
+        #  stack the plugin created (Immich gives a new stack a new ID, the
+        #  files keep the key they have), key -> asset ID -> (primary, path)
+        #  of the assets which have the key, the keys to stack again and the
+        #  states saved once that is done
+        self.stacks = {}
+        self.stack_keys = {}
+        self.stack_members = {}
+        self.stack_restores = set()
+        self.stack_waiting = set()
+        self.stack_pending = {}
+        self.failed = set()
         # asset ID -> (regions of the plugin to write, size of the image)
         self.face_regions = {}
         self.faces_pending = set()
@@ -940,6 +990,8 @@ class Sync(object):
                 self.paths_by_id[asset_id] = relative.replace(os.sep, '/')
                 self.ids_by_path[relative.replace(os.sep, '/')] = asset_id
         memberships = self.get_album_memberships()
+        if 'stack' in self.fields:
+            self.get_stacks()
         self.log('{} assets and {} albums in Immich'.format(
             len(assets), len(self.album_ids)))
 
@@ -966,6 +1018,8 @@ class Sync(object):
                     self.counts['assets'], len(assets)))
 
         self.apply_immich_changes()
+        if 'stack' in self.fields:
+            self.apply_stacks()
         self.check_pending_moves(assets)
         self.repair_live_photos(assets, user_id)
         # Forget assets which are not in Immich anymore. The state of offline
@@ -1384,6 +1438,8 @@ class Sync(object):
             immich_state['people'] = asset['people']
         if 'archived' in self.fields:
             immich_state['archived'] = asset['archived']
+        if 'stack' in self.fields:
+            immich_state['stack'] = self.stacks.get(asset_id)
         baseline = self.state.get(asset_id)
         media = None
         writable = True
@@ -1480,6 +1536,7 @@ class Sync(object):
                 self.state[asset_id]['people_ours'] = immich_state['people']
             return
 
+        restack = self.note_stack(asset_id, path, immich_state, merged)
         if differs_in_immich(immich_state, merged):
             self.queue_immich_changes(asset_id, immich_state, merged)
         if constants.dry_run:
@@ -1497,11 +1554,78 @@ class Sync(object):
             if not retry_after or retry_after <= time.time():
                 retry_after = time.time() + self.plugin.RETRY_UNWRITABLE_AFTER
             new_state['retry_after'] = retry_after
-        if differs_in_immich(immich_state, merged):
+        if restack:
+            # Saved once the stack is back in Immich
+            self.stack_pending[asset_id] = new_state
+        elif differs_in_immich(immich_state, merged):
             # Saved once the changes are applied in Immich
             self.pending[asset_id] = new_state
         else:
             self.state[asset_id] = new_state
+
+    def get_stacks(self):
+        """Read the stacks of Immich. A stack the plugin created has the key
+        the files of its photos have, any other one its ID."""
+        saved = self.plugin.db.get('stack_keys') or {}
+        for stack in self.client.get_stacks():
+            key = saved.get(stack['id'], stack['id'])
+            self.stack_keys[stack['id']] = key
+            for member in stack.get('assets') or []:
+                self.stacks[member['id']] = [
+                    key, member['id'] == stack.get('primaryAssetId')]
+
+    def note_stack(self, asset_id, path, immich_state, merged):
+        """Remember the key of the stack of an asset.
+
+        :returns: bool, True if the asset is to be stacked again in Immich
+        """
+        stack = merged.get('stack')
+        if stack is None:
+            return False
+        self.stack_members.setdefault(stack[0], {})[asset_id] = (
+            stack[1], path)
+        if stack != immich_state.get('stack') and \
+                immich_state.get('stack') is None:
+            self.stack_restores.add(stack[0])
+            self.stack_waiting.add(asset_id)
+            return True
+        return False
+
+    def apply_stacks(self):
+        """Stack the assets of a key again whose files have it, i.e. after a
+        rebuild or a move: the one marked as the primary first. A key with
+        a single asset in Immich waits for the others."""
+        for key in sorted(self.stack_restores):
+            members = self.stack_members.get(key, {})
+            waiting = [i for i in members if i in self.stack_waiting]
+            if len(members) < 2:
+                self.log('The stack {} waits for more of its files in '
+                         'Immich'.format(key))
+                continue
+            order = sorted(members, key=lambda i: (not members[i][0],
+                                                   members[i][1]))
+            try:
+                stack = self.client.create_stack(order)
+            except ImmichError as e:
+                self.counts['errors'] += 1
+                self.plugin.display('Could not stack {} again: {}'.format(
+                    ', '.join(members[i][1] for i in order), e))
+                continue
+            if stack:
+                self.stack_keys[stack['id']] = key
+            self.counts['immich_changed'] += len(waiting)
+            self.log('Stacked {} again'.format(
+                ', '.join(members[i][1] for i in order)))
+            for asset_id in waiting:
+                if (asset_id in self.stack_pending and
+                        asset_id not in self.failed):
+                    self.state[asset_id] = self.stack_pending[asset_id]
+        if not constants.dry_run:
+            # Only the keys of stacks which exist, a stack created in Immich
+            #  is known by its ID
+            self.plugin.db.set('stack_keys', {
+                stack_id: key for stack_id, key in self.stack_keys.items()
+                if key != stack_id})
 
     def get_albums_of_asset(self, asset_id):
         names = set()
@@ -1535,6 +1659,8 @@ class Sync(object):
             state['people'] = sorted(set(media.get_people()))
         if 'archived' in self.fields:
             state['archived'] = media.get_archived()
+        if 'stack' in self.fields:
+            state['stack'] = media.get_stack()
         if 'keywords' in self.fields:
             state['keywords'] = sorted(
                 t for t in media.get_tag_paths() if is_own_tree_tag(t))
@@ -1816,6 +1942,8 @@ class Sync(object):
                 media.set_people(merged['people'])
             if 'archived' in changed:
                 media.set_archived(merged['archived'])
+            if 'stack' in changed:
+                media.set_stack(merged['stack'])
             if 'faces' in changed and with_faces:
                 ours, size = self.face_regions.pop(self.current_asset_id)
                 existing = media.get_region_info()[1]
@@ -1920,6 +2048,7 @@ class Sync(object):
                 failed |= asset_ids
 
         self.counts['errors'] += len(failed)
+        self.failed |= failed
         for asset_id, new_state in self.pending.items():
             if asset_id not in failed:
                 self.state[asset_id] = new_state

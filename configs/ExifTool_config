@@ -77,6 +77,10 @@
     Album => { Writable => 'lang-alt' },
     # Whether the photo is archived in Immich, "1" or absent
     Archived => { },
+    # The stack of the photo in Immich: a key its photos share, and "1" on
+    #  the one shown for the stack
+    Stack => { },
+    StackPrimary => { },
 );
 
 # NOTE: All tag names used in the following tables are case sensitive.

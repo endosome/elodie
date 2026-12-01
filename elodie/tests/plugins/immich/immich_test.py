@@ -53,6 +53,7 @@ class FakeImmich(object):
         self.skip_in_album_search = set()
         self.skip_in_search = set()
         self.persons = {}  # lower case name -> person ID
+        self.stacks = {}  # stack ID -> {'primary', 'assetIds' (a list)}
         self.person_attributes = {}  # name -> birthDate, isHidden, ...
 
     def scan(self):
@@ -217,6 +218,44 @@ class FakeImmich(object):
         if not constants.dry_run:
             for asset_id in asset_ids:
                 self.assets[asset_id]['visibility'] = 'archive' if archived else 'timeline'
+
+    def add_stack(self, *names):
+        """Stack assets like Immich does, the first one is the primary."""
+        stack_id = 'stack-%d' % next(self.ids)
+        asset_ids = [self.asset_for(n)['id'] for n in names]
+        for stack in self.stacks.values():
+            stack['assetIds'] = [i for i in stack['assetIds'] if i not in asset_ids]
+        self.stacks[stack_id] = {'primary': asset_ids[0], 'assetIds': asset_ids}
+        return stack_id
+
+    def stack_of(self, name):
+        asset_id = self.asset_for(name)['id']
+        found = [(i, s) for i, s in self.stacks.items() if asset_id in s['assetIds']]
+        if not found:
+            return None
+        stack_id, stack = found[0]
+        return stack_id, stack['primary'] == asset_id
+
+    def get_stacks(self):
+        self.requests.append('get_stacks')
+        return [{'id': i, 'primaryAssetId': s['primary'], 'assets': [{'id': a} for a in s['assetIds']]}
+                for i, s in self.stacks.items()]
+
+    def create_stack(self, asset_ids):
+        self.requests.append(('create_stack', list(asset_ids)))
+        if constants.dry_run:
+            return None
+        # Stacks whose primary is among the assets are merged into the new one
+        ids = list(asset_ids)
+        for stack_id, stack in list(self.stacks.items()):
+            if stack['primary'] in asset_ids:
+                ids += [i for i in stack['assetIds'] if i not in ids]
+                del self.stacks[stack_id]
+        for stack in self.stacks.values():
+            stack['assetIds'] = [i for i in stack['assetIds'] if i not in ids]
+        stack_id = 'stack-%d' % next(self.ids)
+        self.stacks[stack_id] = {'primary': ids[0], 'assetIds': ids}
+        return {'id': stack_id, 'primaryAssetId': ids[0]}
 
     def search_assets(self, search_filter, with_people=False):
         self.requests.append('search_assets')
@@ -801,15 +840,33 @@ def test_client_dry_run_changes_nothing(mock_print):
         client.add_assets_to_album('album123', ['1', '2', '3'])
         client.remove_assets_from_album('album123', ['1'])
         client.set_favorite(['1', '2'], True)
+        stack = client.create_stack(['1', '2'])
 
     assert request.call_count == 0
+    assert stack is None
     assert album == {'id': 'dry-run-album-id', 'albumName': 'Trip'}
     assert [c[0][0] for c in mock_print.call_args_list] == [
         '[DRY-RUN][Immich] Would create album: Trip',
         '[DRY-RUN][Immich] Would add 3 assets to album album123',
         '[DRY-RUN][Immich] Would remove 1 assets from album album123',
         '[DRY-RUN][Immich] Would set favorite to True for 2 assets',
+        '[DRY-RUN][Immich] Would stack 2 assets',
     ]
+
+def test_client_stacks_with_the_primary_first_and_reads_the_stacks():
+    client = ImmichApiClient('http://immich.test/api', 'key')
+    with mock.patch.object(client.session, 'request', side_effect=requests.Timeout('timed out')) as request:
+        with pytest.raises(ImmichError):
+            client.create_stack(['2', '1'])
+    # Not repeated, a request which timed out may have created the stack
+    assert request.call_count == 1
+    assert request.call_args[0][:2] == ('POST', 'http://immich.test/api/stacks')
+    assert request.call_args[1]['json'] == {'assetIds': ['2', '1']}
+
+    stacks = [{'id': 's', 'primaryAssetId': '1', 'assets': [{'id': '1'}, {'id': '2'}]}]
+    with mock.patch.object(client.session, 'request', return_value=response(200, stacks)) as request:
+        assert client.get_stacks() == stacks
+    assert request.call_args[0][:2] == ('GET', 'http://immich.test/api/stacks')
 
 def test_album_change_in_folders_without_albums(library, immich):
     # When the folders do not include the album the file is not moved,
@@ -1561,6 +1618,110 @@ def test_archived_photos_get_the_mark_and_new_marked_files_are_archived(library,
     run_batch(immich)
     assert Photo(find_file(library, 'a.jpg')).get_archived() is False
     assert Photo(find_file(library, 'b.jpg')).get_archived() is True
+
+
+@pytest.mark.parametrize('baseline,file_value,immich_value,expected', [
+    # Not synced yet: Immich's stack, else the file's is restored
+    (immich_module.UNKNOWN, ['k', True], None, ['k', True]),
+    (immich_module.UNKNOWN, ['k', True], ['s', False], ['s', False]),
+    (immich_module.UNKNOWN, None, None, None),
+    # Immich wins afterwards
+    (['k', True], ['k', True], None, None),
+    (['k', True], ['k', True], ['k', False], ['k', False]),
+])
+def test_merge_stack(baseline, file_value, immich_value, expected):
+    assert immich_module.merge_stack(baseline, file_value, immich_value) == expected
+
+
+def test_stacks_go_into_the_files_and_come_back_after_a_rebuild(library, immich):
+    for name in ('a.jpg', 'b.jpg', 'c.jpg'):
+        create_photo(library, name)
+    immich.scan()
+    configure(sync_stacks='yes')
+    stack_id = immich.add_stack('b.jpg', 'a.jpg')
+
+    run_batch(immich)
+    assert Photo(find_file(library, 'a.jpg')).get_stack() == [stack_id, False]
+    assert Photo(find_file(library, 'b.jpg')).get_stack() == [stack_id, True]
+    assert Photo(find_file(library, 'c.jpg')).get_stack() is None
+
+    # Immich is deleted and created again: the stack comes back with the
+    #  primary of the files, and the files keep their key
+    rebuilt = FakeImmich(library)
+    rebuilt.ids = itertools.count(1000)
+    rebuilt.scan()
+    run_batch(rebuilt)
+    stacked = [r for r in rebuilt.requests if r[0] == 'create_stack']
+    assert stacked == [('create_stack', [rebuilt.asset_for('b.jpg')['id'], rebuilt.asset_for('a.jpg')['id']])]
+    assert rebuilt.stack_of('b.jpg')[1] is True
+    assert rebuilt.stack_of('c.jpg') is None
+    signatures = [immich_module.file_signature(find_file(library, n)) for n in ('a.jpg', 'b.jpg')]
+
+    rebuilt.requests = []
+    run_batch(rebuilt)
+    assert not [r for r in rebuilt.requests if r[0] == 'create_stack']
+    assert [immich_module.file_signature(find_file(library, n)) for n in ('a.jpg', 'b.jpg')] == signatures
+    assert Photo(find_file(library, 'a.jpg')).get_stack() == [stack_id, False]
+
+    # Immich wins afterwards: a new primary, then the stack is gone
+    stack = rebuilt.stacks[rebuilt.stack_of('a.jpg')[0]]
+    stack['primary'] = rebuilt.asset_for('a.jpg')['id']
+    run_batch(rebuilt)
+    assert Photo(find_file(library, 'a.jpg')).get_stack() == [stack_id, True]
+    assert Photo(find_file(library, 'b.jpg')).get_stack() == [stack_id, False]
+    rebuilt.stacks.clear()
+    run_batch(rebuilt)
+    assert Photo(find_file(library, 'a.jpg')).get_stack() is None
+    assert Photo(find_file(library, 'b.jpg')).get_stack() is None
+
+
+def test_a_file_of_a_stack_waits_for_the_others_and_joins_the_stack_later(library, immich):
+    path_a = create_photo(library, 'a.jpg')
+    path_b = create_photo(library, 'b.jpg')
+    Photo(path_a).set_stack(['key', True])
+    Photo(path_b).set_stack(['key', False])
+    later = os.path.join(os.path.dirname(library), 'b.jpg')
+    shutil.move(path_b, later)
+    immich.scan()
+    configure(sync_stacks='yes')
+
+    run_batch(immich)
+    # A stack of one is no stack, the state stays unsaved until it is done
+    assert not [r for r in immich.requests if r[0] == 'create_stack']
+    assert Photo(path_a).get_stack() == ['key', True]
+
+    shutil.move(later, path_b)
+    immich.scan()
+    run_batch(immich)
+    assert immich.stack_of('a.jpg')[1] is True
+    assert immich.stack_of('b.jpg')[0] == immich.stack_of('a.jpg')[0]
+
+    # A third file with the key joins the stack the plugin made
+    path_c = create_photo(library, 'c.jpg')
+    Photo(path_c).set_stack(['key', False])
+    immich.scan()
+    run_batch(immich)
+    assert immich.stack_of('c.jpg')[0] == immich.stack_of('a.jpg')[0]
+    assert immich.stack_of('a.jpg')[1] is True
+    assert len(immich.stacks) == 1
+    assert Photo(path_c).get_stack() == ['key', False]
+
+
+@mock.patch('builtins.print')
+def test_a_dry_run_reports_the_stacks_and_changes_nothing(mock_print, library, immich):
+    path_a = create_photo(library, 'a.jpg')
+    path_b = create_photo(library, 'b.jpg')
+    Photo(path_a).set_stack(['key', True])
+    Photo(path_b).set_stack(['key', False])
+    immich.scan()
+    configure(sync_stacks='yes')
+
+    with mock.patch('elodie.constants.dry_run', True):
+        run_batch(immich)
+
+    assert [r for r in immich.requests if r[0] == 'create_stack']
+    assert immich.stacks == {}
+    assert Immich().load_state() == {}
 
 
 def test_albums_and_people_become_tags_and_other_tags_stay(library, immich):

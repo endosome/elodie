@@ -399,6 +399,8 @@ class Media(Base):
 
     people_key = 'XMP:PersonInImage'
     archived_key = 'XMP:Archived'
+    stack_key = 'XMP:Stack'
+    stack_primary_key = 'XMP:StackPrimary'
 
     def get_people(self):
         """Get the names of the people in the photo, from
@@ -493,6 +495,35 @@ class Media(Base):
         if self.skip_write('set_archived', (archived,), archived=archived):
             return True
         status = self.__set_tags({self.archived_key: '1' if archived else ''})
+        self.reset_cache()
+        return status
+
+    def get_stack(self):
+        """The stack of the photo in Immich (XMP-elodie:Stack and
+        XMP-elodie:StackPrimary).
+
+        :returns: list of the key of the stack and whether the photo is the
+            one shown for it, None if it is in no stack
+        """
+        if not self.is_valid():
+            return None
+        attributes = self.get_exiftool_attributes() or {}
+        key = str(attributes.get(self.stack_key) or '').strip()
+        if not key:
+            return None
+        primary = str(attributes.get(self.stack_primary_key)).strip().lower()
+        return [key, primary in ('1', 'true', 'yes')]
+
+    def set_stack(self, stack):
+        """Set the stack as get_stack() returns it, None removes it."""
+        if not self.is_valid():
+            return None
+        if self.skip_write('set_stack', (stack,), stack=stack):
+            return True
+        key, primary = stack if stack else ('', False)
+        status = self.__set_tags({
+            self.stack_key: key,
+            self.stack_primary_key: '1' if primary else ''})
         self.reset_cache()
         return status
 

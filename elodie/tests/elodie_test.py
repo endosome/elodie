@@ -762,6 +762,58 @@ def test_update_title_of_a_file_without_an_original_name(old_title, old_in_name)
     assert files == ['2015-12-05_00-59-26-plain-second-title.jpg'], files
 
 @mock.patch('elodie.constants.dry_run', False)
+def test_update_title_twice_of_a_file_without_an_original_name():
+    # The first update records the file's original name: the name without
+    #  the date prefix an older Elodie added, or the second update puts
+    #  the date in front of it a second time
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+
+    origin = os.path.join(folder, 'plain.jpg')
+    shutil.copyfile(helper.get_file('plain.jpg'), origin)
+    dest_path = elodie.import_file(origin, folder_destination, False, False, False)
+    legacy = os.path.join(os.path.dirname(dest_path), '2015-12-05_00-59-26-plain-old-title.jpg')
+    os.rename(dest_path, legacy)
+    ExifTool().execute(b'-overwrite_original', b'-XMP:OriginalFileName=',
+                       b'-XMP:Title=Old Title', legacy.encode())
+
+    runner = CliRunner()
+    result1 = runner.invoke(elodie._update, ['--title', 'First Title', legacy])
+    first = [os.path.join(d, f) for d, _, fs in os.walk(folder_destination) for f in fs]
+    original_name = Photo(first[0]).get_original_name()
+    result2 = runner.invoke(elodie._update, ['--title', 'Second Title', first[0]])
+    second = [f for _, _, fs in os.walk(folder_destination) for f in fs]
+
+    shutil.rmtree(folder)
+    shutil.rmtree(folder_destination)
+
+    assert result1.exit_code == 0, result1.output
+    assert result2.exit_code == 0, result2.output
+    assert os.path.basename(first[0]) == '2015-12-05_00-59-26-plain-first-title.jpg', first
+    assert original_name == 'plain.jpg', original_name
+    assert second == ['2015-12-05_00-59-26-plain-second-title.jpg'], second
+
+@mock.patch('elodie.constants.dry_run', False)
+def test_import_copy_of_a_file_without_an_original_name():
+    # A copy of a file an older Elodie named records the name without the
+    #  date prefix, the one its new name is built from
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+
+    legacy = os.path.join(folder, '2015-12-05_00-59-26-plain.jpg')
+    shutil.copyfile(helper.get_file('plain.jpg'), legacy)
+    ExifTool().execute(b'-overwrite_original', b'-XMP:OriginalFileName=', legacy.encode())
+
+    dest_path = elodie.import_file(legacy, folder_destination, False, False, False)
+    original_name = Photo(dest_path).get_original_name()
+
+    shutil.rmtree(folder)
+    shutil.rmtree(folder_destination)
+
+    assert os.path.basename(dest_path) == '2015-12-05_00-59-26-plain.jpg', dest_path
+    assert original_name == 'plain.jpg', original_name
+
+@mock.patch('elodie.constants.dry_run', False)
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-update-combined-placeholders' % gettempdir())
 def test_update_time_with_placeholders_combined_in_one_folder(mock_get_config_file):
     # update finds the root of the library by the number of folders gh-534

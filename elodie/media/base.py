@@ -286,7 +286,7 @@ class Base(object):
         self.set_metadata(**kwargs)
         return True
 
-    def set_original_name(self):
+    def set_original_name(self, name=None):
         """Stores the original file name into EXIF/metadata.
         :returns: bool
         """

@@ -216,6 +216,39 @@ class FileSystem(object):
             return name.upper()
         return name.lower()
 
+    def original_name_from_base_name(self, metadata):
+        """The original name (without its extension) of a file that has
+        none recorded, from its current name.
+
+        We didn't always store original_name: a file an older Elodie
+        processed carries the date prefix we used to add to the name, which
+        is removed, so that re-running the program on it (and recording its
+        original name when it is moved or copied) does not add the date
+        again.
+
+        :param dict metadata: The file's metadata (base_name).
+        :returns: str
+        """
+        name = re.sub(
+            r'^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-',
+            '',
+            metadata['base_name']
+        )
+        if(len(name) == 0):
+            name = metadata['base_name']
+        return name
+
+    def recorded_original_name(self, metadata, _file):
+        """The name set_original_name() records for a file that has none,
+        the one get_file_name() builds its name from.
+
+        :param dict metadata: The file's metadata (base_name).
+        :param str _file: Path of the file, for its extension.
+        :returns: str
+        """
+        return (self.original_name_from_base_name(metadata) +
+                os.path.splitext(_file)[1])
+
     def get_file_name(self, metadata):
         """Generate file name for a photo or video using its metadata.
 
@@ -277,19 +310,7 @@ class FileSystem(object):
                     if metadata[part]:
                         this_value = os.path.splitext(metadata['original_name'])[0]
                     else:
-                        # We didn't always store original_name so this is 
-                        #  for backwards compatability.
-                        # We want to remove the hardcoded date prefix we used 
-                        #  to add to the name.
-                        # This helps when re-running the program on file 
-                        #  which were already processed.
-                        this_value = re.sub(
-                            r'^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-',
-                            '',
-                            metadata['base_name']
-                        )
-                        if(len(this_value) == 0):
-                            this_value = metadata['base_name']
+                        this_value = self.original_name_from_base_name(metadata)
 
                     # Lastly we want to sanitize the name
                     this_value = re.sub(self.whitespace_regex, '-', this_value.strip())
@@ -818,7 +839,8 @@ class FileSystem(object):
             # When moving we write the original name to the file itself
             #  since it does not remain at the source.
             if not constants.dry_run:
-                media.set_original_name()
+                media.set_original_name(
+                    self.recorded_original_name(metadata, _file))
 
             if not same_path:
                 stat = os.stat(_file)
@@ -1217,7 +1239,8 @@ class FileSystem(object):
         copy.batch_writes()
         deferred = bool(media.deferred_writes)
         status = media.write_deferred(dest_path, copy)
-        copy.set_original_name(os.path.basename(source))
+        copy.set_original_name(
+            self.recorded_original_name(media.get_metadata(), source))
         written = copy.write_batched()
         if deferred and not (status and written):
             log.error('Could not write all metadata to %s' % dest_path)

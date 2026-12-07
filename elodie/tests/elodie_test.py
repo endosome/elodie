@@ -3201,3 +3201,99 @@ def test_import_after_a_power_failure_which_emptied_the_hash_db():
     assert 'restored from its backup' in result.output, result.output
     assert 'Duplicate, not imported        1' in result.output, result.output
     assert len(_library_files(folder_destination)) == 1, _library_files(folder_destination)
+
+SCREENSHOT_CONFIG = """
+[AutoAlbums]
+screenshots_album=Screenshots
+"""
+
+def _screenshot_attributes(path):
+    return ExifTool().get_metadata(path)
+
+def test_import_gives_a_screenshot_its_album_and_a_report():
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+    report = os.path.join(temporary_folder, 'report.txt')
+    helper.create_png(os.path.join(folder, 'Screenshot_1.png'), 8, 8)
+    shutil.copyfile(helper.get_file('plain.jpg'), os.path.join(folder, 'plain.jpg'))
+
+    with _Config('auto-albums-import', SCREENSHOT_CONFIG):
+        runner = CliRunner()
+        result = runner.invoke(elodie._import, ['--destination', folder_destination, '--report', report, folder])
+
+    reported = open(report).read().splitlines()
+    shot = [p for p in reported if p.endswith('screenshot_1.png')]
+    attributes = _screenshot_attributes(shot[0]) if shot else {}
+    plain = [p for p in reported if p.endswith('plain.jpg')]
+    plain_attributes = _screenshot_attributes(plain[0]) if plain else {}
+
+    shutil.rmtree(folder)
+    shutil.rmtree(folder_destination)
+
+    assert result.exit_code == 0, result.output
+    assert len(reported) == 2, reported
+    assert attributes.get('XMP:Album') == 'Screenshots', attributes
+    assert attributes.get('XMP:AutoAlbums') == 'screenshots-v1', attributes
+    # A file no rule matches gets neither the album nor the marker
+    assert 'XMP:Album' not in plain_attributes, plain_attributes
+    assert 'XMP:AutoAlbums' not in plain_attributes, plain_attributes
+
+def test_import_without_the_section_adds_no_album():
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+    helper.create_png(os.path.join(folder, 'Screenshot_1.png'), 8, 8)
+
+    with _Config('auto-albums-off', '[MapQuest]\nkey=x\n'):
+        runner = CliRunner()
+        result = runner.invoke(elodie._import, ['--destination', folder_destination, folder])
+
+    found = [os.path.join(d, f) for d, _, fs in os.walk(folder_destination) for f in fs]
+    attributes = _screenshot_attributes(found[0]) if found else {}
+
+    shutil.rmtree(folder)
+    shutil.rmtree(folder_destination)
+
+    assert result.exit_code == 0, result.output
+    assert 'XMP:AutoAlbums' not in attributes, attributes
+    assert 'XMP:Album' not in attributes, attributes
+
+def test_auto_albums_command_applies_once_and_keeps_a_removed_album_out():
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, library = helper.create_working_folder()
+    # A library with a screenshot imported without the rule, and a photo
+    origin = os.path.join(folder, 'Screenshot_1.png')
+    helper.create_png(origin, 8, 8)
+    shutil.copyfile(helper.get_file('plain.jpg'), os.path.join(folder, 'plain.jpg'))
+    runner = CliRunner()
+    runner.invoke(elodie._import, ['--destination', library, folder])
+    files = sorted(os.path.join(d, f) for d, _, fs in os.walk(library) for f in fs)
+    assert len(files) == 2, files
+
+    with _Config('auto-albums-command', SCREENSHOT_CONFIG):
+        dry = runner.invoke(elodie._auto_albums, ['--library', library, library])
+        unchanged = [_screenshot_attributes(f).get('XMP:AutoAlbums') for f in files]
+        applied = runner.invoke(elodie._auto_albums, ['--apply', '--library', library, library])
+        files_after = sorted(os.path.join(d, f) for d, _, fs in os.walk(library) for f in fs)
+        shots = [f for f in files_after if f.endswith('screenshot_1.png')]
+        first = _screenshot_attributes(shots[0])
+        # The album is taken out in Immich or by hand: the marker keeps it out
+        media = Media.get_class_by_file(shots[0], [Photo])
+        media.set_album('')
+        again = runner.invoke(elodie._auto_albums, ['--apply', '--library', library, library])
+        second = _screenshot_attributes(shots[0])
+        missing = runner.invoke(elodie._auto_albums, [library])
+
+    shutil.rmtree(folder)
+    shutil.rmtree(library)
+
+    assert dry.exit_code == 0, dry.output
+    assert 'Would change 1 files (name 1)' in dry.output, dry.output
+    assert unchanged == [None, None], unchanged
+    assert applied.exit_code == 0, applied.output
+    assert 'Changed 1 files (name 1)' in applied.output, applied.output
+    assert first.get('XMP:Album') == 'Screenshots', first
+    assert first.get('XMP:AutoAlbums') == 'screenshots-v1', first
+    assert 'Changed 0 files' in again.output, again.output
+    assert 'XMP:Album' not in second, second
+    assert second.get('XMP:AutoAlbums') == 'screenshots-v1', second
+    assert missing.exit_code != 0, missing.output

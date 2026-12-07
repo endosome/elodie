@@ -81,6 +81,8 @@
     #  the one shown for the stack
     Stack => { },
     StackPrimary => { },
+    # Which automatic album rules ran on the file (elodie/auto_albums.py), e.g. "screenshots-v1": the rule is not applied twice
+    AutoAlbums => { },
 );
 
 # NOTE: All tag names used in the following tables are case sensitive.

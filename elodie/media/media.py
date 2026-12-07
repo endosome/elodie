@@ -401,6 +401,7 @@ class Media(Base):
 
     people_key = 'XMP:PersonInImage'
     archived_key = 'XMP:Archived'
+    auto_albums_key = 'XMP:AutoAlbums'
     stack_key = 'XMP:Stack'
     stack_primary_key = 'XMP:StackPrimary'
 
@@ -480,6 +481,26 @@ class Media(Base):
         if self.skip_write('set_region_info', (argument,)):
             return True
         status = self.__set_tags({self.region_info_key: argument})
+        self.reset_cache()
+        return status
+
+    def set_auto_albums(self, album, marker):
+        """Add the album an automatic rule chose (elodie.auto_albums) and the
+        marker which says the rule ran, in one write.
+
+        :param str album: All albums of the file, with the new one, or None
+            if the file has it already.
+        :param str marker: Value of XMP-elodie:AutoAlbums
+        """
+        if not self.is_valid():
+            return None
+        kwargs = {'album': album} if album else {}
+        if self.skip_write('set_auto_albums', (album, marker), **kwargs):
+            return True
+        tags = {self.auto_albums_key: marker}
+        if album:
+            tags[self.album_keys[0]] = album
+        status = self.__set_tags(tags)
         self.reset_cache()
         return status
 

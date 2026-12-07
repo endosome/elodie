@@ -16,6 +16,7 @@ from elodie.dependencies import verify_dependencies
 if not verify_dependencies():
     sys.exit(1)
 
+from elodie import auto_albums
 from elodie import constants
 from elodie import geolocation
 from elodie import log
@@ -49,6 +50,33 @@ def with_database_lock(command):
 
 
 TIME_FORMATS = ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d')
+
+
+def get_auto_albums_config():
+    """The [AutoAlbums] settings of config.ini, None when the feature is off
+    (no section, or no screenshots_album).
+    """
+    config = load_config()
+    if not config or 'AutoAlbums' not in config:
+        return None
+    return auto_albums.AutoAlbumsConfig.from_section(config['AutoAlbums'])
+
+
+def apply_auto_albums(media, path, config):
+    """Give the file the albums of the automatic rules, once.
+
+    :returns: the plan (merged albums or None, marker), None if the file
+        needs nothing
+    """
+    if config is None:
+        return None
+    plan = auto_albums.plan(media.get_exiftool_attributes() or {}, config, path)
+    if plan is None:
+        return None
+    if not media.set_auto_albums(*plan):
+        log.error('Failed to set the automatic album of %s' % path)
+        return None
+    return plan
 
 
 def import_file(_file, destination, album_from_folder, trash,
@@ -93,6 +121,9 @@ def import_file(_file, destination, album_from_folder, trash,
 
     if album_from_folder:
         media.set_album_from_folder()
+
+    # The rules of [AutoAlbums] add their album to the albums of the file
+    apply_auto_albums(media, _file, get_auto_albums_config())
 
     # Apply location and time updates if provided
     if location and not update_location(media, _file, location):
@@ -405,9 +436,11 @@ def _batch(debug, dry_run):
               help='Show what would be done without making any changes.')
 @click.option('--exclude-regex', default=set(), multiple=True,
               help='Regular expression for directories or files to exclude.')
+@click.option('--report', type=click.Path(dir_okay=False),
+              help='Write the paths of the files imported now (not duplicates) to this file, one per line.')
 @click.argument('paths', nargs=-1, type=click.Path())
 @with_database_lock
-def _import(destination, source, file, album_from_folder, trash, allow_duplicates, location, time, debug, dry_run, exclude_regex, paths):
+def _import(destination, source, file, album_from_folder, trash, allow_duplicates, location, time, debug, dry_run, exclude_regex, report, paths):
     """Import files or directories by reading their EXIF and organizing them accordingly.
     """
     constants.debug = debug
@@ -452,6 +485,7 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
 
     # Photos go first so the video of a Live Photo is imported with its
     #  photo. gh-474
+    imported = []
     reset_live_photo_videos()
     for current_file in sort_photos_first(files):
         if os.path.abspath(current_file) in FILESYSTEM.live_photo_videos:
@@ -467,6 +501,7 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
             FILESYSTEM.skipped_as_duplicate = False
         if dest_path:
             status = True
+            imported.append(dest_path)
         elif FILESYSTEM.skipped_as_duplicate:
             status = None  # duplicate, it is in the library already
         else:
@@ -474,6 +509,11 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
         result.append((current_file, status))
         has_errors = has_errors or status is False
         has_errors = report_live_photo_videos(result) or has_errors
+
+    if report and not dry_run:
+        with open(report, 'w') as handle:
+            for path in imported:
+                handle.write(path + '\n')
 
     # The databases are written periodically, the rest before the summary
     if not Db.flush_shared():
@@ -840,6 +880,77 @@ def _update(album, location, time, title, paths, debug, dry_run):
         sys.exit(1)
 
 
+@click.command('auto-albums')
+@click.option('--apply', 'apply_changes', default=False, is_flag=True,
+              help='Write the albums. Without it only the files which would get one are listed (a dry run).')
+@click.option('--limit', type=int, default=0,
+              help='Change at most this many files, 0 for all. The rest is for the next run.')
+@click.option('--library', type=click.Path(file_okay=False), required=True,
+              help='The library the files are in: they are organized in it as after an update.')
+@click.option('--debug', default=False, is_flag=True,
+              help='Show more verbose debug output.')
+@click.argument('paths', nargs=-1, required=True)
+@with_database_lock
+def _auto_albums(apply_changes, limit, library, debug, paths):
+    """Give the files of a library the albums of the [AutoAlbums] rules, once
+    (files with the marker are skipped), and say which rule matched.
+    """
+    constants.debug = debug
+    constants.dry_run = not apply_changes
+    library = os.path.abspath(os.path.expanduser(_decode(library)))
+    config = get_auto_albums_config()
+    if config is None:
+        raise click.UsageError('Set screenshots_album in the [AutoAlbums] section of config.ini.')
+
+    files = set()
+    for path in paths:
+        path = os.path.expanduser(path)
+        if os.path.isdir(path):
+            files.update(FILESYSTEM.get_all_files(path, None))
+        else:
+            files.add(path)
+
+    changed = 0
+    counts = {}
+    has_errors = False
+    for current_file in sorted(files):
+        if limit and changed >= limit:
+            break
+        try:
+            media = Media.get_class_by_file(current_file, get_all_subclasses())
+            if not media or not isinstance(media, Photo):
+                continue
+            attributes = media.get_exiftool_attributes() or {}
+            rule = None if auto_albums.already_applied(attributes) else auto_albums.match(attributes, config, current_file)
+            if rule is None:
+                continue
+            counts[rule] = counts.get(rule, 0) + 1
+            changed += 1
+            log.all('%s: %s' % (rule, current_file))
+            if not apply_changes:
+                continue
+            if not is_in_directory(current_file, library):
+                log.error('%s is not in the library %s' % (current_file, library))
+                has_errors = True
+                continue
+            if apply_auto_albums(media, current_file, config) is None:
+                has_errors = True
+                continue
+            # The hash of the file changed with its metadata: the database is updated as when the file is moved
+            updated = Media.get_class_by_file(current_file, get_all_subclasses())
+            FILESYSTEM.process_file(current_file, library, updated, move=True, allowDuplicate=True)
+        except Exception as e:
+            report_exception(current_file, e)
+            has_errors = True
+
+    if not Db.flush_shared():
+        has_errors = True
+    log.all('%s %d files%s' % ('Changed' if apply_changes else 'Would change', changed,
+                               (' (' + ', '.join('%s %d' % kv for kv in sorted(counts.items())) + ')') if counts else ''))
+    if has_errors:
+        sys.exit(1)
+
+
 def _terminate(signum, frame):
     raise KeyboardInterrupt
 
@@ -866,6 +977,7 @@ def main():
 
 main.add_command(_import)
 main.add_command(_update)
+main.add_command(_auto_albums)
 main.add_command(_generate_db)
 main.add_command(_verify)
 main.add_command(_batch)

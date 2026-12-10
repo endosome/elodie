@@ -50,6 +50,9 @@ class FileSystem(object):
         self.default_sidecar_extensions = ('aae', 'xmp')
         # Set by process_file() to the sidecar files it imported
         self.imported_sidecars = []
+        # Set by process_file() to the copy in the library of a file which
+        #  was imported before
+        self.duplicate_of = None
         # Folder listings to find sidecar files, see list_directory()
         self.directory_listings = {}
 
@@ -721,6 +724,7 @@ class FileSystem(object):
                     checksum_file
                 ))
                 self.skipped_as_duplicate = True
+                self.duplicate_of = checksum_file
                 return None
             else:
                 log.info('%s matched checksum but file not found at %s.' % (  # noqa
@@ -775,6 +779,7 @@ class FileSystem(object):
 
     def process_file(self, _file, destination, media, **kwargs):
         self.skipped_as_duplicate = False
+        self.duplicate_of = None
         self.imported_sidecars = []
         move = False
         if('move' in kwargs):
@@ -795,10 +800,10 @@ class FileSystem(object):
             log.info('Original checksum returned None for %s. Skipping...' %
                      _file)
             if self.skipped_as_duplicate:
-                # The sidecar may contain newer edits so we do not replace
-                #  the one in the library but let the user know.
-                for sidecar, full_name_style in self.find_sidecars(_file):
-                    print('Sidecar %s was not imported since %s was imported before' % (sidecar, _file))  # noqa
+                # Its sidecars join the copy in the library, i.e. edits
+                #  saved after the photo was imported.
+                self.imported_sidecars = self.process_sidecars_of_duplicate(
+                    _file, self.duplicate_of, move)
             return
 
         # Run `before()` for every loaded plugin and if any of them raise an exception
@@ -1175,7 +1180,48 @@ class FileSystem(object):
         base = file_name if full_name_style else os.path.splitext(file_name)[0]
         return '{}.{}'.format(base, extension)
 
-    def process_sidecars(self, _file, dest_path, move):
+    def process_sidecars_of_duplicate(self, _file, library_path, move):
+        """Bring the sidecar files of a file which was imported before
+        next to its copy in the library, i.e. the edits of a photo saved
+        after the photo was imported.
+
+        A sidecar is only added when the copy has no sidecar with its
+        extension yet. The same sidecar counts as imported, a different
+        one is not imported and reported: the one in the library may
+        contain newer edits.
+
+        :param str _file: Path of the file which was imported before.
+        :param str library_path: Path of its copy in the library.
+        :param bool move: Move the sidecar files instead of copying them.
+        :returns: list of paths of the sidecar files which were imported
+        """
+        imported = []
+        library_sidecars = self.find_sidecars(library_path)
+        for sidecar, full_name_style in self.find_sidecars(_file):
+            extension = os.path.splitext(sidecar)[1][1:].lower()
+            existing = [
+                path for path, _ in library_sidecars
+                if os.path.splitext(path)[1][1:].lower() == extension
+            ]
+            if not existing:
+                imported += self.process_sidecars(
+                    _file, library_path, move,
+                    sidecars=[(sidecar, full_name_style)])
+                continue
+            if not any(self.is_same_file(sidecar, path) or
+                       filecmp.cmp(sidecar, path, shallow=False)
+                       for path in existing):
+                print('Sidecar %s was not imported since %s was imported before with a different sidecar %s' % (sidecar, _file, existing[0]))  # noqa
+                continue
+            # The same sidecar is in the library already
+            if (move and not self.is_sidecar_shared(sidecar, _file) and
+                    not any(self.is_same_file(sidecar, path)
+                            for path in existing)):
+                self._file_operation('remove', sidecar)
+            imported.append(sidecar)
+        return imported
+
+    def process_sidecars(self, _file, dest_path, move, sidecars=None):
         """Copy or move the sidecar files of _file next to dest_path so
         edits (i.e. in .xmp or .aae files) stay with the file. gh-341
 
@@ -1186,10 +1232,14 @@ class FileSystem(object):
         :param str _file: Path of the file which was imported.
         :param str dest_path: Path of the file in the library.
         :param bool move: Move the sidecar files instead of copying them.
+        :param list sidecars: The sidecars to process, as find_sidecars()
+            returns them; all sidecars of _file by default.
         :returns: list of paths of the sidecar files which were imported
         """
         imported = []
-        for sidecar, full_name_style in self.find_sidecars(_file):
+        if sidecars is None:
+            sidecars = self.find_sidecars(_file)
+        for sidecar, full_name_style in sidecars:
             dest_sidecar = os.path.join(
                 os.path.dirname(dest_path),
                 self.get_sidecar_name(

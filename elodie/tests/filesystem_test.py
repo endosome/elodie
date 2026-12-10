@@ -2170,25 +2170,111 @@ def test_process_file_does_not_replace_different_sidecar():
     assert imported_sidecars == [], imported_sidecars
     assert any('a different file exists' in str(c) for c in mock_print.call_args_list), mock_print.call_args_list
 
-def test_process_file_duplicate_does_not_import_sidecar():
+def test_process_file_duplicate_brings_its_new_sidecar_to_the_library():
     filesystem = FileSystem()
     temporary_folder, folder = helper.create_working_folder()
     library = os.path.join(temporary_folder, 'library')
     paths = _create_files(folder, {'IMG_1.jpg': 'fixture:plain.jpg'})
+    imported = filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+
+    # Edits saved after the first import
+    paths.update(_create_files(folder, {'IMG_1.xmp': 'newer edits'}))
+    result = filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    library_sidecar = os.path.splitext(imported)[0] + '.xmp'
+    contents = open(library_sidecar).read() if os.path.isfile(library_sidecar) else None
+    library_files = _files_in(library)
+    imported_sidecars = filesystem.imported_sidecars
+    source_kept = os.path.isfile(paths['IMG_1.xmp'])
+
+    shutil.rmtree(temporary_folder)
+
+    assert result is None
+    assert contents == 'newer edits', library_files
+    assert len(library_files) == 2, library_files
+    assert imported_sidecars == [paths['IMG_1.xmp']], imported_sidecars
+    assert source_kept
+
+def test_process_file_duplicate_with_the_same_sidecar_adds_nothing():
+    filesystem = FileSystem()
+    temporary_folder, folder = helper.create_working_folder()
+    library = os.path.join(temporary_folder, 'library')
+    paths = _create_files(folder, {'IMG_1.jpg': 'fixture:plain.jpg', 'IMG_1.xmp': 'edits'})
     filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
     library_before = _files_in(library)
 
-    # Edits made after the first import
-    _create_files(folder, {'IMG_1.xmp': 'newer edits'})
-    with mock.patch('builtins.print') as mock_print:
-        result = filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    result = filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
     library_after = _files_in(library)
+    imported_sidecars = filesystem.imported_sidecars
 
     shutil.rmtree(temporary_folder)
 
     assert result is None
     assert library_after == library_before, library_after
-    assert any('was not imported since' in str(c) for c in mock_print.call_args_list), mock_print.call_args_list
+    assert imported_sidecars == [paths['IMG_1.xmp']], imported_sidecars
+
+def test_process_file_duplicate_keeps_a_different_sidecar_in_the_library():
+    filesystem = FileSystem()
+    temporary_folder, folder = helper.create_working_folder()
+    library = os.path.join(temporary_folder, 'library')
+    paths = _create_files(folder, {'IMG_1.jpg': 'fixture:plain.jpg', 'IMG_1.xmp': 'edits'})
+    imported = filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    library_before = _files_in(library)
+
+    # Other edits of the same photo, i.e. from another device
+    with open(paths['IMG_1.xmp'], 'w') as f:
+        f.write('other edits')
+    with mock.patch('builtins.print') as mock_print:
+        result = filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    library_after = _files_in(library)
+    contents = open(os.path.splitext(imported)[0] + '.xmp').read()
+    imported_sidecars = filesystem.imported_sidecars
+
+    shutil.rmtree(temporary_folder)
+
+    assert result is None
+    assert library_after == library_before, library_after
+    assert contents == 'edits', contents
+    assert imported_sidecars == [], imported_sidecars
+    assert any('different sidecar' in str(c) for c in mock_print.call_args_list), mock_print.call_args_list
+
+def test_process_file_duplicate_keeps_a_library_sidecar_of_the_other_name_style():
+    filesystem = FileSystem()
+    temporary_folder, folder = helper.create_working_folder()
+    library = os.path.join(temporary_folder, 'library')
+    paths = _create_files(folder, {'IMG_1.jpg': 'fixture:plain.jpg', 'IMG_1.jpg.xmp': 'edits'})
+    filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    os.remove(paths['IMG_1.jpg.xmp'])
+    library_before = _files_in(library)
+
+    # A sidecar named without the extension, with other edits
+    _create_files(folder, {'IMG_1.xmp': 'other edits'})
+    with mock.patch('builtins.print'):
+        filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    library_after = _files_in(library)
+
+    shutil.rmtree(temporary_folder)
+
+    assert library_after == library_before, library_after
+
+@mock.patch('elodie.constants.dry_run', True)
+def test_process_file_duplicate_dry_run_does_not_copy_its_sidecar():
+    filesystem = FileSystem()
+    temporary_folder, folder = helper.create_working_folder()
+    library = os.path.join(temporary_folder, 'library')
+    paths = _create_files(folder, {'IMG_1.jpg': 'fixture:plain.jpg'})
+    with mock.patch('elodie.constants.dry_run', False):
+        filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    library_before = _files_in(library)
+
+    _create_files(folder, {'IMG_1.xmp': 'newer edits'})
+    with mock.patch('builtins.print') as mock_print:
+        filesystem.process_file(paths['IMG_1.jpg'], library, Photo(paths['IMG_1.jpg']))
+    library_after = _files_in(library)
+
+    shutil.rmtree(temporary_folder)
+
+    assert library_after == library_before, library_after
+    assert any('Would copy' in str(c) and 'IMG_1.xmp' in str(c) for c in mock_print.call_args_list), mock_print.call_args_list
 
 @mock.patch('elodie.constants.dry_run', True)
 def test_process_file_dry_run_does_not_copy_sidecars():

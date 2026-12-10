@@ -332,6 +332,52 @@ def test_import_file_send_to_trash_duplicate(mock_send2trash):
     mock_send2trash.assert_called_once_with(origin)
 
 @mock.patch.object(elodie, 'send2trash')
+def test_import_file_send_to_trash_duplicate_with_its_late_sidecar(mock_send2trash):
+    # Edits saved after the photo was imported join its copy in the library
+    #  and follow the duplicate to the trash; different edits stay where
+    #  they are.
+    temporary_folder, folder = helper.create_working_folder()
+    temporary_folder_destination, folder_destination = helper.create_working_folder()
+    origin = os.path.join(folder, 'IMG_1.jpg')
+    shutil.copyfile(helper.get_file('plain.jpg'), origin)
+    trashed = []
+
+    def trash(path):
+        trashed.append(os.path.basename(path))
+        os.remove(path)
+    mock_send2trash.side_effect = trash
+
+    helper.reset_dbs()
+    dest_path = elodie.import_file(origin, folder_destination, False, False, False)
+    with open(os.path.join(folder, 'IMG_1.aae'), 'w') as f:
+        f.write('edits')
+    duplicate = elodie.import_file(origin, folder_destination, False, True, False)
+    trashed_first = list(trashed)
+    library_sidecar = os.path.splitext(dest_path)[0] + '.aae'
+    library_contents = open(library_sidecar).read() if os.path.isfile(library_sidecar) else None
+
+    # The same photo again with other edits
+    shutil.copyfile(helper.get_file('plain.jpg'), origin)
+    with open(os.path.join(folder, 'IMG_1.aae'), 'w') as f:
+        f.write('other edits')
+    with mock.patch('builtins.print'):
+        elodie.import_file(origin, folder_destination, False, True, False)
+    helper.restore_dbs()
+    trashed_second = trashed[len(trashed_first):]
+    left_in_source = sorted(os.listdir(folder))
+    library_contents_after = open(library_sidecar).read()
+
+    shutil.rmtree(temporary_folder)
+    shutil.rmtree(temporary_folder_destination)
+
+    assert duplicate is None, duplicate
+    assert library_contents == 'edits', library_contents
+    assert sorted(trashed_first) == ['IMG_1.aae', 'IMG_1.jpg'], trashed_first
+    assert trashed_second == ['IMG_1.jpg'], trashed_second
+    assert left_in_source == ['IMG_1.aae'], left_in_source
+    assert library_contents_after == 'edits', library_contents_after
+
+@mock.patch.object(elodie, 'send2trash')
 def test_import_file_send_to_trash_not_when_source_is_destination(mock_send2trash):
     temporary_folder, folder = helper.create_working_folder()
     temporary_folder_destination, folder_destination = helper.create_working_folder()

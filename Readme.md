@@ -281,7 +281,7 @@ On USB drives, SD cards and network shares macOS writes a file named `._<name>` 
 Edits saved by other apps in sidecar files next to a photo, like `.xmp` files from Lightroom or darktable and `.AAE` files from Apple devices, are imported together with the photo. A sidecar belongs to a photo when it is in the same folder and has the same name, ignoring case, either without the photo's extension (`IMG_1234.xmp`) or with it (`IMG_1234.CR3.xmp`). It is renamed to follow the photo's new name, and a sidecar shared by a RAW+JPEG pair is copied next to both.
 
 * With `--trash` or when running `update` the sidecar follows the photo, but only after the photo was imported.
-* When the photo was imported before, its sidecar is left in place and reported.
+* When the photo was imported before, its sidecar joins the photo's copy in your library if that copy has no sidecar of its kind yet, i.e. edits saved after the import. If it has one, the same sidecar counts as imported and a different one is left in place and reported.
 * An existing, different sidecar in your library is never overwritten.
 * Sidecars without a photo are left in place.
 

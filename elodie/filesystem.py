@@ -16,6 +16,7 @@ from elodie import constants
 from elodie import dates
 from elodie import geolocation
 from elodie import log
+from elodie import repair
 from elodie.config import load_config
 from elodie.localstorage import Db
 from elodie.media.base import Base, get_all_subclasses, is_apple_double
@@ -1291,9 +1292,49 @@ class FileSystem(object):
         status = media.write_deferred(dest_path, copy)
         copy.set_original_name(
             self.recorded_original_name(media.get_metadata(), source))
+        tags = dict(copy.batched_tags or {})
         written = copy.write_batched()
+        if isinstance(media, Photo) and (
+                written is False or self.has_read_problem(media)):
+            written = self.repair_copy(copy, tags, source, dest_path, written)
         if deferred and not (status and written):
             log.error('Could not write all metadata to %s' % dest_path)
+
+    def has_read_problem(self, media):
+        """Whether ExifTool found the file damaged when it read it. Only
+        used for a file it did not have to write to, i.e. one which has its
+        original name already.
+        """
+        attributes = media.get_exiftool_attributes() or {}
+        return any('corrupted' in str(attributes.get(key, ''))
+                   for key in ('ExifTool:Warning', 'ExifTool:Error'))
+
+    def repair_copy(self, copy, tags, source, dest_path, written):
+        """Repair the copy of a damaged file in the library and write its
+        metadata again. The source is not changed.
+
+        A file which cannot be repaired is imported like it is, that is
+        better than not having it.
+
+        :param dict tags: The tags which could not be written.
+        :returns: bool, True if the metadata is in the copy.
+        """
+        try:
+            removed = repair.repair(dest_path)
+        except (OSError, ValueError) as e:
+            log.info('Could not repair %s: %s' % (dest_path, e))
+            removed = None
+        if removed is None:
+            if written is False:
+                log.error('%s is damaged and was imported as it is, its '
+                          'metadata cannot be written' % source)
+            return written
+        log.all('Repaired %s, removed %d stray bytes after its end: %s' % (
+            dest_path, len(removed), removed.hex()))
+        if written is not False:
+            return written
+        copy.batched_tags = tags
+        return copy.write_batched()
 
     def set_utime_from_metadata(self, metadata, file_path):
         """ Set the modification time on the file based on the file name.

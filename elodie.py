@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import functools
 import signal
 import sys
@@ -32,7 +33,7 @@ from elodie.media.text import Text
 from elodie.media.audio import Audio
 from elodie.media.photo import Photo
 from elodie.media.video import Video
-from elodie.plugins.immich.sidecar_media import is_unwritable
+from elodie.repair import is_unwritable, repair
 from elodie.plugins.plugins import Plugins
 from elodie.result import Result
 from elodie.external.pyexiftool import ExifTool
@@ -1251,6 +1252,68 @@ def _folder_albums_undo(journal_path, library, only, apply_changes):
         sys.exit(1)
 
 
+@click.command('repair')
+@click.option('--library', type=click.Path(exists=True, file_okay=False), required=True,
+              help='The library, a file outside of it is never changed.')
+@click.option('--backup', type=click.Path(file_okay=False),
+              help='Keep the damaged files in this directory, outside of the library. Needed with --apply.')
+@click.option('--apply', 'apply_changes', default=False, is_flag=True,
+              help='Repair the files. Without it only what would be repaired is listed (a dry run).')
+@click.argument('paths', nargs=-1, required=True, type=click.Path(exists=True))
+@with_database_lock
+def _repair(library, backup, apply_changes, paths):
+    """Repair files of the library which were imported before import did it, see docs/repair.md. Their names, folders and modification
+    times stay.
+    """
+    library = os.path.abspath(os.path.expanduser(_decode(library)))
+    if apply_changes and not backup:
+        raise click.UsageError('--apply needs --backup')
+    if backup:
+        backup = os.path.abspath(os.path.expanduser(_decode(backup)))
+        if backup == library or is_in_directory(backup, library):
+            raise click.UsageError('--backup must be outside of the library')
+    files = set()
+    for path in paths:
+        path = os.path.abspath(path)
+        files.update(FILESYSTEM.get_all_files(path, None) if os.path.isdir(path) else [path])
+    db = Db.shared()
+    repaired = errors = 0
+    for path in sorted(files):
+        try:
+            if not is_in_directory(path, library):
+                log.error('%s is not in the library %s' % (path, library))
+                errors += 1
+                continue
+            if is_unwritable(path):
+                continue
+            removed = repair(path, apply_changes=False)
+            if removed is None:
+                continue
+            if apply_changes:
+                checksum = db.checksum(path)
+                os.makedirs(backup, mode=0o700, exist_ok=True)
+                kept = os.path.join(backup, '%s-%s' % (checksum[:16], os.path.basename(path)))
+                shutil.copy2(path, kept)
+                if db.checksum(kept) != checksum:
+                    raise RuntimeError('the backup %s differs from the file' % kept)
+                if repair(path) is None:
+                    raise RuntimeError('the file changed in the meantime')
+                # The old checksum stays, the damaged file is still a duplicate
+                db.add_hash(checksum, path)
+                db.add_hash(db.checksum(path), path)
+                db.update_hash_db(periodically=True)
+            repaired += 1
+            log.all('%s: %d stray bytes after its end: %s' % (path, len(removed), removed.hex()))
+        except Exception as e:
+            report_exception(path, e)
+            errors += 1
+    if not Db.flush_shared():
+        errors += 1
+    log.all('%s %d files, %d errors' % ('Repaired' if apply_changes else 'Would repair', repaired, errors))
+    if errors:
+        sys.exit(1)
+
+
 def _terminate(signum, frame):
     raise KeyboardInterrupt
 
@@ -1281,6 +1344,7 @@ main.add_command(_auto_albums)
 main.add_command(_folder_albums)
 main.add_command(_generate_db)
 main.add_command(_verify)
+main.add_command(_repair)
 main.add_command(_batch)
 
 

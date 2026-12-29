@@ -15,13 +15,7 @@ import os
 import shutil
 
 from elodie.media.photo import Photo
-
-#: Formats ExifTool reads but cannot write.
-UNWRITABLE_EXTENSIONS = ('avi', 'mkv', 'mpeg', 'mpg', 'mts', 'webm')
-
-
-def is_unwritable(path):
-    return os.path.splitext(path)[1][1:].lower() in UNWRITABLE_EXTENSIONS
+from elodie.repair import is_unwritable  # noqa: F401, used as sidecar_media.is_unwritable
 
 
 def sidecar_of(path):

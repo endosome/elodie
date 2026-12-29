@@ -25,6 +25,7 @@ import time
 import requests
 
 from elodie import constants
+from elodie.auto_albums import is_album_name_storable
 from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
 from elodie.plugins.immich import inbox
@@ -47,15 +48,6 @@ ALBUM_SEPARATOR = ';'
 
 #: Immich has photos and videos.
 MEDIA_CLASSES = (Photo, Video)
-
-
-def is_album_name_storable(name):
-    """Check if an album name can be stored in a file. Elodie uses it as a
-    folder name, it must not be a path, i.e. "../Trip" or "2024/Trip".
-    """
-    return (name == name.strip() and name not in ('', '.', '..') and
-            ALBUM_SEPARATOR not in name and
-            '/' not in name and '\\' not in name)
 
 
 class ImmichError(Exception):

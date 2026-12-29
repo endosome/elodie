@@ -131,6 +131,15 @@ def already_applied(attributes):
     return MARKER in [str(m).strip() for m in markers]
 
 
+def is_album_name_storable(name):
+    """Check if an album name can be stored in a file. Elodie uses it as a
+    folder name, it must not be a path, i.e. "../Trip" or "2024/Trip".
+    """
+    return (name == name.strip() and name not in ('', '.', '..') and
+            ALBUM_SEPARATOR not in name and
+            '/' not in name and '\\' not in name)
+
+
 def merge_album(current, album):
     """The albums of the file with the new one appended (never replacing); None when it is there already.
 

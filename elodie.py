@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import os
+import re
 import functools
 import signal
 import sys
@@ -18,6 +19,7 @@ if not verify_dependencies():
 
 from elodie import auto_albums
 from elodie import constants
+from elodie import folder_albums
 from elodie import geolocation
 from elodie import log
 from elodie.compatability import _decode
@@ -30,6 +32,7 @@ from elodie.media.text import Text
 from elodie.media.audio import Audio
 from elodie.media.photo import Photo
 from elodie.media.video import Video
+from elodie.plugins.immich.sidecar_media import is_unwritable
 from elodie.plugins.plugins import Plugins
 from elodie.result import Result
 from elodie.external.pyexiftool import ExifTool
@@ -951,6 +954,303 @@ def _auto_albums(apply_changes, limit, library, debug, paths):
         sys.exit(1)
 
 
+def _folder_albums_errors(command):
+    """Report what the user has to correct without a traceback."""
+    @functools.wraps(command)
+    def reported(*args, **kwargs):
+        try:
+            return command(*args, **kwargs)
+        except folder_albums.FolderAlbumsError as e:
+            raise click.ClickException(str(e))
+    return reported
+
+
+@click.group('folder-albums')
+def _folder_albums():
+    """Give files which were imported before the albums of the folders they came from, see docs/folder-albums.md.
+    """
+
+
+@_folder_albums.command('scan')
+@click.option('--inventory', type=click.Path(dir_okay=False), required=True,
+              help='Write what was found to this file. Files which are in it already are not read again.')
+@click.option('--known', type=click.Path(exists=True, dir_okay=False), multiple=True,
+              help='Another inventory, i.e. of the log of an import: its files with a checksum are not read.')
+@click.argument('source', type=click.Path(exists=True, file_okay=False))
+@_folder_albums_errors
+def _folder_albums_scan(inventory, known, source):
+    """Record the folder and the checksum of each original in SOURCE. The originals are only read.
+    """
+    source = os.path.abspath(os.path.expanduser(source))
+    present = [path for path in (inventory,) + known if os.path.exists(path)]
+    done = {key for key, checksums in
+            folder_albums.merge_inventories(present).items() if checksums}
+    db = Db.shared()
+    found = skipped = errors = 0
+    with open(inventory, 'a', encoding='utf-8') as handle:
+        for path in sorted(FILESYSTEM.get_all_files(source, None)):
+            relative = os.path.relpath(path, source)
+            folder, name = os.path.split(relative)
+            folder = folder.replace(os.sep, '/')
+            if (folder, name) in done:
+                skipped += 1
+                continue
+            try:
+                checksum = db.checksum(path)
+            except OSError as e:
+                log.error('Could not read %s: %s' % (path, e))
+                errors += 1
+                continue
+            folder_albums.write_record(handle, folder, name, [checksum])
+            handle.flush()
+            found += 1
+            if found % 1000 == 0:
+                log.all('%d files read' % found)
+    log.all('Read %d files, %d were known, %d errors' % (found, skipped, errors))
+    if errors:
+        sys.exit(1)
+
+
+@_folder_albums.command('list')
+@click.option('--inventory', type=click.Path(exists=True, dir_okay=False), multiple=True, required=True,
+              help='An inventory, can be given more than once.')
+@click.option('--albums', type=click.Path(exists=True, dir_okay=False),
+              help='A text file with the albums there are already, one per line. The list says which ones are joined.')
+@click.option('--previous', type=click.Path(exists=True, dir_okay=False),
+              help='An edited list whose albums are kept.')
+@click.option('--delimiter', type=click.Choice([',', ';']), default=',',
+              help='Of the columns. Excel wants ; where the decimal separator is a comma.')
+@click.argument('output', type=click.Path(dir_okay=False))
+@click.option('--ignore', multiple=True, metavar='REGEX',
+              help='A folder name which says nothing: the folder gets the album of its parent. Can be given more than once.')
+@_folder_albums_errors
+def _folder_albums_list(inventory, albums, previous, delimiter, ignore, output):
+    """Write the list of folders with a suggested album for each to OUTPUT, to be edited. An existing file is not replaced.
+    """
+    if os.path.exists(output):
+        raise click.ClickException('%s exists. Write to another file, with --previous to keep its albums.' % output)
+    known = []
+    if albums:
+        with open(albums, encoding='utf-8') as handle:
+            known = [line.strip() for line in handle if line.strip()]
+    for pattern in ignore:
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            raise click.BadParameter('%s: %s' % (pattern, e), param_hint='--ignore')
+    rows = folder_albums.build_list(
+        folder_albums.merge_inventories(inventory), known,
+        folder_albums.read_list(previous) if previous else None, ignore)
+    folder_albums.write_list(output, rows, delimiter)
+    with_album = [row for row in rows if row['album']]
+    log.all('%d folders, %d with an album (%d photos), %d without (%d photos)' % (
+        len(rows), len(with_album), sum(row['photos'] for row in with_album),
+        len(rows) - len(with_album), sum(row['photos'] for row in rows if not row['album'])))
+
+
+def _checksums_by_path(db):
+    paths = {}
+    for checksum, path in db.all():
+        paths.setdefault(os.path.abspath(path), set()).add(checksum)
+    return paths
+
+
+def _change_albums(path, change, checksums, db):
+    """Write the albums of one file in place. Its name, folder and modification time stay: an album is no reason to move a file
+    here, a library application takes a moved file for a new one.
+
+    :param change: function from the current album value to the new one
+    :param set checksums: of the file, the one of its new content is added
+    :returns: str the new value
+    """
+    media = Media.get_class_by_file(path, get_all_subclasses())
+    value = change(media.get_album())
+    if media.set_album(value) is not True:
+        raise RuntimeError('the album could not be written')
+    written = Media.get_class_by_file(path, get_all_subclasses())
+    if (written.get_album() or '') != value:
+        raise RuntimeError('the album was not in the file after it was written')
+    checksum = db.checksum(path)
+    db.add_hash(checksum, path)
+    checksums.add(checksum)
+    db.update_hash_db(periodically=True)
+    return value
+
+
+def _is_album_media(media):
+    return isinstance(media, (Photo, Video))
+
+
+@_folder_albums.command('apply')
+@click.option('--inventory', type=click.Path(exists=True, dir_okay=False), multiple=True, required=True,
+              help='An inventory, can be given more than once.')
+@click.option('--list', 'list_path', type=click.Path(exists=True, dir_okay=False), required=True,
+              help='The edited list of folders and albums.')
+@click.option('--journal', 'journal_path', type=click.Path(dir_okay=False), required=True,
+              help='What is written to which file, for later runs and for undo. Keep it.')
+@click.option('--library', type=click.Path(exists=True, file_okay=False), required=True,
+              help='The library, a file outside of it is never changed.')
+@click.option('--album', 'only', multiple=True, help='Only this album, can be given more than once.')
+@click.option('--limit', type=int, default=0,
+              help='Change at most this many photos (each with the video of its Live Photo), 0 for all. The rest is for the next run.')
+@click.option('--apply', 'apply_changes', default=False, is_flag=True,
+              help='Write the albums. Without it only what would change is listed (a dry run).')
+@with_database_lock
+@_folder_albums_errors
+def _folder_albums_apply(inventory, list_path, journal_path, library, only, limit, apply_changes):
+    """Add the albums of the list to the files of the library. The albums a file has stay.
+    """
+    library = os.path.abspath(os.path.expanduser(_decode(library)))
+    db = Db.shared()
+    wanted, unmatched, unlisted = folder_albums.plan(
+        folder_albums.merge_inventories(inventory), folder_albums.read_list(list_path), db.hash_db)
+    journal = folder_albums.Journal(journal_path)
+    if only:
+        only = {folder_albums.normalize_album(name) for name in only}
+        unknown = only - set().union(*wanted.values()) if wanted else only
+        if unknown:
+            raise click.ClickException('No photo gets the album %s' % ', '.join(sorted(unknown)))
+        wanted = {path: albums & only for path, albums in wanted.items() if albums & only}
+    checksums_by_path = _checksums_by_path(db)
+
+    counts = {'changed': 0, 'had': 0, 'handled': 0, 'gone': 0, 'unwritable': 0, 'errors': 0}
+    # The video of a Live Photo has the albums of its photo, whichever of the two is in the inventory
+    seen = set()
+    per_album = {}
+    stopped = False
+    for path in sorted(wanted):
+        path = os.path.abspath(path)
+        if path in seen:
+            continue
+        if limit and counts['changed'] >= limit:
+            stopped = True
+            break
+        try:
+            if not is_in_directory(path, library):
+                log.error('%s is not in the library %s' % (path, library))
+                counts['errors'] += 1
+                continue
+            if not os.path.isfile(path):
+                # Taken out of the library since, i.e. deleted
+                log.all('Gone: %s' % path)
+                counts['gone'] += 1
+                continue
+            photo = FILESYSTEM.find_live_photo_photo(path)
+            if photo is not None:
+                path = os.path.abspath(photo)
+                if path in seen:
+                    continue
+            media = Media.get_class_by_file(path, get_all_subclasses())
+            files = [path]
+            video = FILESYSTEM.find_live_photo_video(path, media)
+            if video:
+                files.append(os.path.abspath(video))
+            seen.update(files)
+            albums = set().union(*(wanted.get(f, set()) for f in files))
+
+            pending = []
+            for current in files:
+                checksums = checksums_by_path.setdefault(current, set())
+                left = albums - journal.handled_of(checksums)
+                if left:
+                    pending.append((current, checksums, left))
+            if not pending:
+                counts['handled'] += 1
+                continue
+            if not _is_album_media(media) or is_unwritable(path):
+                log.all('Cannot store an album, add it by hand: %s: %s' % (path, '; '.join(sorted(albums))))
+                counts['unwritable'] += 1
+                continue
+
+            changed = set()
+            for current, checksums, left in pending:
+                value = Media.get_class_by_file(current, get_all_subclasses()).get_album()
+                missing = {name for name in left if auto_albums.merge_album(value, name) is not None}
+                if missing and apply_changes:
+                    journal.write('start', current, checksums, missing, before=value)
+                    _change_albums(current, lambda v, names=missing: folder_albums.add_albums(v, names), checksums, db)
+                if apply_changes:
+                    # Also what the file had: taken out in Immich later, it stays out
+                    journal.write('done', current, checksums, left)
+                changed |= missing
+            if not changed:
+                counts['had'] += 1
+                continue
+            counts['changed'] += 1
+            for name in changed:
+                per_album[name] = per_album.get(name, 0) + 1
+            log.all('%s: %s' % (path, '; '.join(sorted(changed))))
+        except Exception as e:
+            report_exception(path, e)
+            counts['errors'] += 1
+
+    if not Db.flush_shared():
+        counts['errors'] += 1
+    for folder, name in unmatched:
+        log.all('Not in the library: %s/%s' % (folder, name))
+    for folder in unlisted:
+        log.all('Not in the list: %s' % folder)
+    for name in sorted(per_album):
+        log.all('%6d  %s' % (per_album[name], name))
+    log.all('%s %d photos: %d had their albums, %d were done before, %d are gone, %d cannot store an album, '
+            '%d originals are not in the library, %d errors%s' % (
+                'Changed' if apply_changes else 'Would change', counts['changed'], counts['had'], counts['handled'],
+                counts['gone'], counts['unwritable'], len(unmatched), counts['errors'],
+                '. The limit was reached, the rest is for the next run' if stopped else ''))
+    if counts['errors']:
+        sys.exit(1)
+
+
+@_folder_albums.command('undo')
+@click.option('--journal', 'journal_path', type=click.Path(exists=True, dir_okay=False), required=True,
+              help='The journal of the runs to undo.')
+@click.option('--library', type=click.Path(exists=True, file_okay=False), required=True,
+              help='The library, a file outside of it is never changed.')
+@click.option('--album', 'only', multiple=True, help='Only this album, can be given more than once.')
+@click.option('--apply', 'apply_changes', default=False, is_flag=True,
+              help='Write the files. Without it only what would change is listed (a dry run).')
+@with_database_lock
+@_folder_albums_errors
+def _folder_albums_undo(journal_path, library, only, apply_changes):
+    """Take the albums which apply added out of the files again. Albums which a file had before or got since stay.
+    """
+    library = os.path.abspath(os.path.expanduser(_decode(library)))
+    db = Db.shared()
+    journal = folder_albums.Journal(journal_path)
+    only = {folder_albums.normalize_album(name) for name in only}
+    checksums_by_path = _checksums_by_path(db)
+    paths = {os.path.abspath(db.hash_db[c]) for c, albums in journal.added.items() if albums and c in db.hash_db}
+    changed = errors = 0
+    for path in sorted(paths):
+        try:
+            checksums = checksums_by_path[path]
+            albums = journal.added_of(checksums)
+            albums = albums & only if only else albums
+            if not albums or not os.path.isfile(path):
+                continue
+            if not is_in_directory(path, library):
+                log.error('%s is not in the library %s' % (path, library))
+                errors += 1
+                continue
+            value = Media.get_class_by_file(path, get_all_subclasses()).get_album() or ''
+            present = {name for name in albums if auto_albums.merge_album(value, name) is None}
+            if present:
+                log.all('%s: %s' % (path, '; '.join(sorted(present))))
+                changed += 1
+                if apply_changes:
+                    _change_albums(path, lambda v, names=present: folder_albums.remove_albums(v, names), checksums, db)
+            if apply_changes:
+                journal.write('undone', path, checksums, albums)
+        except Exception as e:
+            report_exception(path, e)
+            errors += 1
+    if not Db.flush_shared():
+        errors += 1
+    log.all('%s %d files, %d errors' % ('Changed' if apply_changes else 'Would change', changed, errors))
+    if errors:
+        sys.exit(1)
+
+
 def _terminate(signum, frame):
     raise KeyboardInterrupt
 
@@ -978,6 +1278,7 @@ def main():
 main.add_command(_import)
 main.add_command(_update)
 main.add_command(_auto_albums)
+main.add_command(_folder_albums)
 main.add_command(_generate_db)
 main.add_command(_verify)
 main.add_command(_batch)

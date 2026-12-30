@@ -23,7 +23,7 @@ Upload code adapted from https://github.com/eshmu/gphotos-upload
 import json
 import os
 
-from os.path import basename, isfile
+from os.path import abspath, basename, isfile
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import AuthorizedSession
@@ -69,6 +69,16 @@ class GooglePhotos(PluginBase):
             self.db.set(final_file_path, metadata['original_name'])
         else:
             self.log(u'Skipping {} which is not a supported media type.'.format(final_file_path))
+
+    def after_update(self, file_path, destination_folder, final_file_path,
+                     metadata):
+        """A file which waits for its upload has another path now. One which
+        does not was uploaded, Google Photos would have it twice. gh-336"""
+        for path, original_name in self.db.get_all().items():
+            if (abspath(path) == abspath(file_path) and
+                    abspath(path) != abspath(final_file_path)):
+                self.db.set(final_file_path, original_name)
+                self.db.delete(path)
 
     def batch(self):
         queue = self.db.get_all()

@@ -49,6 +49,9 @@ Now that you're set up with your Google Photos account, have enabled the APIs an
 
 Assuming you did not see any errors you can go back to your browser and load up Google Photos. If your photos show up in Google Photos then you got everything to work *a lot* easier than I did.
 
+## Updated photos
+Photos are uploaded once, after their import. If you change one later with `./elodie.py update` the photo in Google Photos stays as it is: the plugin can't replace it, uploading it again would only add a second one.
+
 ## Automating It All
 I'm not going to go into how you can automate this process but much of it is covered by various blog posts I've done in the past.
 

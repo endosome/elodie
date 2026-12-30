@@ -43,6 +43,13 @@ class PluginBase(object):
     def after(self, file_path, destination_folder, final_file_path, metadata):
         pass
 
+    def after_update(self, file_path, destination_folder, final_file_path,
+                     metadata):
+        """Called for a file of the library which was updated, and moved from
+        file_path to final_file_path if its name or folder changed. Plugins
+        which do not tell it from an import only have after()."""
+        self.after(file_path, destination_folder, final_file_path, metadata)
+
     def batch(self):
         pass
 
@@ -172,27 +179,31 @@ class Plugins(object):
 
         self.loaded = True
 
-    def run_all_after(self, file_path, destination_folder, final_file_path, metadata):
-        """Process `before` methods of each plugin that was loaded.
+    def run_all_after(self, file_path, destination_folder, final_file_path, metadata, updated=False):
+        """Process `after` methods of each plugin that was loaded.
+
+        :param bool updated: The file was in the library already,
+            `after_update` is called.
         """
+        method = 'after_update' if updated else 'after'
         self.load()
         pass_status = True
         for cls in self.classes:
-            this_method = getattr(self.classes[cls], 'after')
-            # We try to call the plugin's `before()` method.
+            this_method = getattr(self.classes[cls], method)
+            # We try to call the plugin's `after()` method.
             # If the method explicitly raises an ElodiePluginError we'll fail the import
             #  by setting pass_status to False.
             # If any other error occurs we log the message and proceed as usual.
             # By default, plugins don't change behavior.
             try:
                 this_method(file_path, destination_folder, final_file_path, metadata)
-                log.info('Called after() for {}'.format(cls))
+                log.info('Called {}() for {}'.format(method, cls))
             except ElodiePluginError as err:
                 log.warn('Plugin {} raised an exception in run_all_after: {}'.format(cls, err))
                 log.info(format_exc())
                 pass_status = False
             except Exception as e:
-                log.error('Plugin {} failed in after(): {}'.format(cls, e))
+                log.error('Plugin {} failed in {}(): {}'.format(cls, method, e))
                 log.info(format_exc())
         return pass_status
 

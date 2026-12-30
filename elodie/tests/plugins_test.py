@@ -362,3 +362,13 @@ plugins=Dummy,DoesNotExist
 
     assert plugins.plugins == ['Dummy'], plugins.plugins
     assert 'Could not load plugin DoesNotExist' in capsys.readouterr().err
+
+def test_plugins_without_after_update_get_after_for_an_updated_file():
+    plugin = PluginBase()
+    plugins = Plugins()
+    plugins.loaded = True
+    plugins.classes = {'PluginBase': plugin}
+    with mock.patch.object(plugin, 'after') as after:
+        for updated in (False, True):
+            assert plugins.run_all_after('a', 'b', 'c', {}, updated=updated)
+    assert after.call_args_list == [mock.call('a', 'b', 'c', {})] * 2

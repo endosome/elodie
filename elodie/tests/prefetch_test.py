@@ -7,6 +7,8 @@ import sys
 import threading
 import time
 
+from concurrent.futures import Future
+
 import unittest.mock as mock
 
 import pytest
@@ -102,6 +104,10 @@ def test_result_is_the_one_without_threads(tmp_path, options):
         (source / 'damaged.webp').write_bytes(f.read() + b'\0')
     (source / 'broken.jpg').write_bytes(b'no photo')
     os.chmod(paths[2], 0o444)
+    # Only the user can read it, so must be the copy
+    os.chmod(paths[3], 0o600)
+    # Nothing has to be written to a file with its original name
+    ExifTool().execute(b'-overwrite_original', b'-XMP:OriginalFileName=first.jpg', paths[4].encode())
 
     results = []
     for count in ('0', '3'):
@@ -165,6 +171,8 @@ def test_a_file_which_changes_after_it_was_prepared_is_read_again(tmp_path):
     assert 'Success                        4' in result.output, result.output
     imported = Db.shared().get_hash(changed['checksum'])
     assert imported is not None
+    # Neither the name nor the tags are the ones of the file before
+    assert imported.endswith('-photo03-some-title.jpg')
     assert Media.get_class_by_file(
         imported, elodie.get_all_subclasses()).get_title() == 'Some Title'
 
@@ -442,3 +450,273 @@ def test_places_are_looked_up_by_the_threads(tmp_path, key, folder, ahead):
     assert lookup.call_count == (2 if key else 0)
     expected = {'2015'} if folder == '%date' else {'City 50', 'City 51'}
     assert {p.parent.name for p in (tmp_path / 'library').rglob('*.jpg')} == expected
+
+
+class _Prepared(prefetch.Prepared):
+    def __init__(self, source, media, copy_path, tags):
+        super().__init__(source)
+        self.media, self.copy_path, self.tags = media, copy_path, tags
+        self.checksum = checksum_of(source)
+        self.copy_checksum = 'checksum of the copy'
+
+
+@pytest.mark.parametrize('problem', [
+    None, 'no copy', 'dry run', 'other media', 'source changed', 'other tags', 'incomplete tags', 'other disk'])
+def test_a_prepared_copy_is_only_used_if_it_is_what_would_be_written(tmp_path, problem, monkeypatch):
+    # Each of these alone must be enough, a wrong copy would replace the photo
+    filesystem = elodie.FILESYSTEM
+    (path,) = _photos(tmp_path, 1)
+    media = elodie.prepare_media(path)
+    tags, complete = filesystem.get_tags_of_copy(media, path, checksum_of(path))
+    assert complete and tags['XMP:OriginalFileName'] == 'photo00.jpg'
+    copy = tmp_path / 'copy'
+    copy.write_bytes(b'copy')
+    prepared = _Prepared(path, media, str(copy), tags)
+    destination = tmp_path / 'destination.jpg'
+    if problem == 'no copy':
+        prepared.copy_path = None
+    elif problem == 'dry run':
+        monkeypatch.setattr(constants, 'dry_run', True)
+    elif problem == 'other media':
+        prepared.media = elodie.prepare_media(path)
+    elif problem == 'source changed':
+        os.utime(path, (1, 1))
+    elif problem == 'other tags':
+        prepared.tags = dict(tags, **{'XMP:Title': 'x'})
+    elif problem == 'incomplete tags':
+        monkeypatch.setattr(filesystem, 'get_tags_of_copy', lambda *args: (tags, False))
+    elif problem == 'other disk':
+        monkeypatch.setattr(filesystem, '_file_operation', mock.Mock(side_effect=OSError(18, 'other disk')))
+
+    checksum = filesystem.place_prepared_copy(prepared, media, path, str(destination))
+
+    assert checksum == (None if problem else 'checksum of the copy')
+    assert destination.exists() == (not problem) and copy.exists() == bool(problem)
+    assert filesystem.place_prepared_copy(None, media, path, str(destination)) is None
+
+
+@pytest.mark.parametrize('options, copies', [([], 1), (['--allow-duplicates'], 5)])
+def test_files_with_the_same_content_are_copied_once(tmp_path, options, copies):
+    (tmp_path / 'source').mkdir()
+    for i in range(5):
+        shutil.copy2(helper.get_file('plain.jpg'), str(tmp_path / 'source' / ('%d.jpg' % i)))
+    written = []
+    set_tags_batch = ExifTool.set_tags_batch
+
+    def write(self, tags, files, output=None):
+        written.append(bool(output))
+        return set_tags_batch(self, tags, files, output)
+    with mock.patch.object(ExifTool, 'set_tags_batch', write):
+        result = _import(tmp_path / 'source', tmp_path / 'library', *options)
+
+    assert 'Duplicate, not imported        %d' % (5 - copies) in result.output, result.output
+    if options:
+        assert written == [True] * copies
+    else:
+        # Which of them is copied by a thread depends on their speed, the
+        #  first one is imported without it if it is another one
+        assert written.count(True) == 1 and len(written) <= 2
+    # They are in the library, nothing has to be copied
+    with mock.patch.object(ExifTool, 'set_tags_batch', side_effect=AssertionError):
+        result = _import(tmp_path / 'source', tmp_path / 'library')
+    assert 'Duplicate, not imported        5' in result.output, result.output
+
+
+def test_a_library_without_a_folder_for_the_copies(tmp_path):
+    (tmp_path / 'source').mkdir()
+    _photos(tmp_path / 'source', 6)
+    with mock.patch.object(prefetch.tempfile, 'mkdtemp', side_effect=PermissionError) as mkdtemp:
+        result = _import(tmp_path / 'source', tmp_path / 'library')
+    assert 'Success                        6' in result.output, result.output
+    # Not tried for each file
+    assert mkdtemp.call_count == 1
+
+
+def test_a_stopped_import_does_not_wait_for_its_threads(tmp_path):
+    (tmp_path / 'source').mkdir()
+    _photos(tmp_path / 'source', 6)
+    for error, expected in ((KeyboardInterrupt, 3), (None, 0)):
+        with mock.patch.object(ExifTool, 'abort', autospec=True, side_effect=ExifTool.abort) as abort, \
+                mock.patch.object(elodie, 'report_live_photo_videos', side_effect=error, return_value=False):
+            CliRunner().invoke(elodie._import, [
+                '--allow-duplicates', '--destination', str(tmp_path / 'library'), str(tmp_path / 'source')])
+        assert abort.call_count == expected
+
+
+@pytest.mark.parametrize('state', ['waiting', 'running', 'done', 'failed'])
+def test_a_copy_which_is_not_used_is_removed(tmp_path, state):
+    prefetcher = prefetch.Prefetcher([], None, elodie.FILESYSTEM, str(tmp_path))
+    copy = tmp_path / 'copy'
+    copy.write_bytes(b'x')
+    prepared = _Prepared(helper.get_file('plain.jpg'), None, str(copy), {})
+    future = Future()
+    if state != 'waiting':
+        future.set_running_or_notify_cancel()
+    if state == 'done':
+        future.set_result(prepared)
+    key = os.path.abspath('photo.jpg')
+    # The one of a video which was prepared with the photo
+    prefetcher.futures = {key + '.mov': future}
+    prefetcher.sizes = {key + '.mov': 5, 'another': 7}
+    prefetcher.companions = {key: [key + '.mov']}
+
+    prefetcher.finish('photo.jpg')
+
+    assert (prefetcher.futures, prefetcher.sizes, prefetcher.companions) == ({}, {'another': 7}, {})
+    if state == 'running':
+        assert copy.exists()
+        future.set_result(prepared)
+    elif state == 'failed':
+        future.set_exception(OSError())
+    assert future.cancelled() == (state == 'waiting')
+    assert copy.exists() == (state in ('waiting', 'failed'))
+
+
+@pytest.mark.parametrize('error', [None, OSError])
+def test_what_was_prepared_for_a_file_is_discarded_after_its_import(tmp_path, error):
+    (path,) = _photos(tmp_path, 1)
+    copy = tmp_path / 'copy'
+    copy.write_bytes(b'x')
+    prepared = _Prepared(path, elodie.prepare_media(path), str(copy), {})
+    with mock.patch.object(elodie.FILESYSTEM, 'prefetcher', mock.Mock(take=mock.Mock(return_value=prepared))), \
+            mock.patch.object(elodie.FILESYSTEM, 'process_file', return_value=None, side_effect=error):
+        try:
+            elodie.import_file(path, str(tmp_path), False, False, False)
+        except OSError:
+            assert error
+    assert prepared.copy_path is None and not copy.exists()
+
+
+@pytest.mark.parametrize('position', [{}, {'EXIF:GPSLatitude': 50}, {'EXIF:GPSLongitude': 20}])
+def test_no_place_is_looked_up_without_a_whole_position(tmp_path, position):
+    from elodie import geolocation
+    (tmp_path / 'source').mkdir()
+    (path,) = _photos(tmp_path / 'source', 1)
+    if position:
+        ExifTool().set_tags(position, path)
+        os.remove(path + '_original')
+    with mock.patch.object(geolocation, 'get_key', return_value=None), \
+            mock.patch.object(geolocation, 'exiftool_place_name', return_value=None) as lookup, \
+            mock.patch.object(prefetch.geolocation, 'look_up_ahead', side_effect=geolocation.look_up_ahead) as ahead:
+        result = _import(tmp_path / 'source', tmp_path / 'library')
+        for latitude, longitude in ((None, 20.0), (50.0, None)):
+            geolocation.look_up_ahead(latitude, longitude)
+    assert 'Success                        1' in result.output, result.output
+    assert not lookup.called and ahead.call_count == 2
+
+
+@pytest.mark.parametrize('status, expected', [
+    (b'    1 image files created', True), (b'    1 image files copied', True), (b'    1 image files updated', True),
+    (b'    0 image files created', False), (b'', False), (None, False), (b'    11 image files created', False),
+    (b"    1 image files created\n    1 files weren't created due to errors", False)])
+def test_output_was_written(status, expected):
+    assert Media.output_was_written(status) is expected
+
+
+@pytest.mark.parametrize('dry_run', [False, True])
+def test_only_folders_of_killed_imports_are_removed(tmp_path, dry_run, monkeypatch):
+    library, elsewhere = tmp_path / 'library', tmp_path / 'elsewhere'
+    old = library / (prefetch.STAGING_PREFIX + 'old')
+    # Not ours: an empty folder, one with such a file and a link
+    others = [library / 'empty', library / 'files', elsewhere]
+    for folder in [old] + others:
+        folder.mkdir(parents=True)
+        if folder.name != 'empty':
+            (folder / '1.elodie-tmp').write_bytes(b'x')
+        os.utime(str(folder), (1500000000, 1500000000))
+    link = library / (prefetch.STAGING_PREFIX + 'link')
+    if not helper.is_windows():
+        link.symlink_to(elsewhere)
+    monkeypatch.setattr(constants, 'dry_run', dry_run)
+
+    prefetch.Prefetcher([], None, elodie.FILESYSTEM, str(library))._remove_old_staging()
+
+    assert old.exists() == dry_run
+    assert all(folder.exists() for folder in others) and (elsewhere / '1.elodie-tmp').exists()
+
+
+def test_a_live_photo_is_read_and_written_once_by_the_threads(tmp_path):
+    (tmp_path / 'source').mkdir()
+    helper.create_live_photo(str(tmp_path / 'source'))
+    # A video which only has the name of a photo is not copied with it
+    _photos(tmp_path / 'source', 1)
+    shutil.copy2(helper.get_file('video.mov'), str(tmp_path / 'source' / 'photo00.mov'))
+    calls = []
+    execute = ExifTool.execute
+
+    def counted(self, *params):
+        names = [os.path.basename(p.decode()) for p in params if isinstance(p, bytes) and p.startswith(b'/')]
+        calls.append((b'-o' in params, names[-1], threading.current_thread() is threading.main_thread()))
+        return execute(self, *params)
+    needed = []
+    needs_copy = prefetch.Prefetcher._needs_copy
+
+    def needs(self, prepared, companion):
+        needed.append((os.path.basename(prepared.source), companion, needs_copy(self, prepared, companion)))
+        return needed[-1][2]
+    with mock.patch.object(ExifTool, 'execute', counted), mock.patch.object(prefetch.Prefetcher, '_needs_copy', needs):
+        result = _import(tmp_path / 'source', tmp_path / 'library')
+
+    assert 'Success                        4' in result.output, result.output
+    assert not [call for call in calls if call[2] and (call[0] or 'IMG' in call[1])], calls
+    videos = {(name.lower(), companion, copied) for name, companion, copied in needed if name.lower().endswith('.mov')}
+    assert ('photo00.mov', True, False) in videos and ('photo00.mov', False, True) in videos
+    (live,) = {name for name, _, _ in videos} - {'photo00.mov'}
+    assert (live, True, True) in videos and (live, False, True) not in videos
+    assert [name.lower() for written, name, _ in calls if written].count(live) == 1
+    assert [name.lower() for written, name, _ in calls if not written].count(live) == 1
+
+
+def test_only_some_files_are_prepared_ahead(tmp_path, monkeypatch):
+    # The copies need space on the disk, those of large videos a lot
+    (tmp_path / 'source').mkdir()
+    paths = _photos(tmp_path / 'source', 30)
+    size = os.path.getsize(paths[0])
+    import_file = elodie.import_file
+    ahead = []
+
+    def count(*args, **kwargs):
+        ahead.append(len(elodie.FILESYSTEM.prefetcher.futures))
+        return import_file(*args, **kwargs)
+    for window, most in ((prefetch.WINDOW_BYTES, 3 * prefetch.WINDOW_PER_WORKER), (size * 2 + 100, 3), (0, 1)):
+        monkeypatch.setattr(prefetch, 'WINDOW_BYTES', window)
+        with mock.patch.object(elodie, 'import_file', count):
+            result = _import(tmp_path / 'source', tmp_path / str(window), '--allow-duplicates')
+        assert 'Success                       30' in result.output, result.output
+        assert max(ahead) == most
+        ahead.clear()
+
+
+def test_a_file_whose_copy_was_deleted_is_copied_by_the_threads(tmp_path):
+    (tmp_path / 'source').mkdir()
+    _photos(tmp_path / 'source', 3)
+    _import(tmp_path / 'source', tmp_path / 'library')
+    shutil.rmtree(str(tmp_path / 'library'))
+    with mock.patch.object(elodie.FILESYSTEM, 'write_metadata_to_copy', side_effect=AssertionError):
+        result = _import(tmp_path / 'source', tmp_path / 'library')
+    assert 'Success                        3' in result.output, result.output
+
+
+@pytest.mark.parametrize('complete, unwritable, tags, copied', [
+    (True, False, {'XMP:Title': 'x'}, True), (True, True, {}, True), (True, False, {}, True),
+    (False, False, {'XMP:Title': 'x'}, False), (False, False, {}, False), (True, True, {'XMP:Title': 'x'}, False)])
+def test_what_the_threads_can_copy(tmp_path, complete, unwritable, tags, copied):
+    (path,) = _photos(tmp_path, 1)
+    prefetcher = prefetch.Prefetcher([path], None, elodie.FILESYSTEM, str(tmp_path / 'library'))
+    prepared = _Prepared(path, elodie.prepare_media(path), None, None)
+    with mock.patch.object(elodie.FILESYSTEM, 'get_tags_of_copy', return_value=(tags, complete)), \
+            mock.patch.object(prefetch, 'is_unwritable', return_value=unwritable):
+        prefetcher._copy(prepared)
+    assert (prepared.copy_path is not None) == copied
+    if copied:
+        assert prepared.copy_checksum == checksum_of(prepared.copy_path)
+        assert (prepared.copy_checksum == prepared.checksum) == (not tags)
+
+
+def test_a_copy_which_failed_is_removed(tmp_path):
+    (path,) = _photos(tmp_path, 1)
+    prefetcher = prefetch.Prefetcher([path], None, elodie.FILESYSTEM, str(tmp_path / 'library'))
+    prepared = _Prepared(path, elodie.prepare_media(path), None, None)
+    with mock.patch.object(Media, 'output_was_written', return_value=False), pytest.raises(OSError):
+        prefetcher._copy(prepared)
+    assert prepared.copy_path is None and os.listdir(prefetcher.staging) == []

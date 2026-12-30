@@ -68,6 +68,10 @@ def test_batch_uploads_an_updated_photo_which_was_waiting(tmp_path, monkeypatch)
     (tmp_path / 'queue.json').write_text('{}')
     plugin.after('/a.jpg', '/library', '/library/a.jpg', {'extension': 'jpg', 'original_name': 'a.jpg'})
     plugin.after_update('/library/a.jpg', '/library', '/library/Trip/a.jpg', {})
+    # Neither changes for another file or for one which stays where it is
+    plugin.after_update('/library/c.jpg', '/library', '/library/Trip/c.jpg', {})
+    plugin.after_update('/library/Trip/a.jpg', '/library', '/library/Trip/a.jpg', {})
+    assert plugin.db.get_all() == {'/library/Trip/a.jpg': 'a.jpg'}
     with mock.patch.object(plugin, 'upload', return_value=True) as upload:
         assert plugin.batch() == (True, 1)
         plugin.after_update('/library/Trip/a.jpg', '/library', '/library/b.jpg', {})

@@ -1,5 +1,6 @@
-[report]
+[run]
+# elodie.py is not in the package elodie, --cov=elodie did not measure it
+source = .
 omit =
     */tests/*
-    */external/*
-    */tools/*
+    docs/*

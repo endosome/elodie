@@ -132,6 +132,16 @@ def setup_test_environment():
             shutil.rmtree(module.working_folders.pop(), ignore_errors=True)
 
 
+@pytest.fixture(scope="function", autouse=True)
+def threads(monkeypatch):
+    """ELODIE_TEST_THREADS=1 runs the tests with the threads of the import
+    (elodie.prefetch), which are only used for a number of files."""
+    if os.environ.get('ELODIE_TEST_THREADS'):
+        from elodie import prefetch
+        monkeypatch.setattr(prefetch, 'MINIMUM_FILES', 1)
+        monkeypatch.setattr(prefetch, 'FILES_PER_WORKER', 1)
+
+
 # Answers of the fake MapQuest, so that the tests do not use the API, which
 #  is billed. A real key and ELODIE_LIVE_MAPQUEST=1 use the real one.
 def _mq_location(city=None, state=None, country='US', lat=0.0, lng=0.0):

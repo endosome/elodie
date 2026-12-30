@@ -3176,7 +3176,10 @@ def _count_exiftool_calls():
 @mock.patch.object(elodie.geolocation, 'coordinates_by_name', return_value={'latitude': 52.2297, 'longitude': 21.0122})
 @pytest.mark.parametrize('file_name', ['plain.jpg', 'photo.heic', 'video.mov'])
 @pytest.mark.parametrize('options', [[], ['--album-from-folder', '--time', '2020-06-01 12:00:00', '--location', 'Warsaw']])
-def test_import_reads_and_writes_a_file_once(mock_coordinates, file_name, options):
+def test_import_reads_and_writes_a_file_once(mock_coordinates, file_name, options, monkeypatch):
+    # The threads do it with set_tags_batch(), see
+    #  test_a_file_is_read_and_written_once_by_the_threads
+    monkeypatch.setattr('elodie.prefetch.MINIMUM_FILES', 8)
     # The copy was read again and written for each change: ExifTool rewrites
     #  the whole file for each write, which takes long for large videos
     temporary_folder, folder = helper.create_working_folder()

@@ -36,6 +36,7 @@ def _folder(full_path, position=None, place=None, album=None, **directory):
     ('%year/%month/%location|""', '2015/12/Sunnyvale', '2015/12'),
     # Combined with other placeholders
     ('%year/%country - %city|%month', '2015/United States - Sunnyvale', '2015/12'),
+    ('%year/%album - %month|%location', '2015/Sunnyvale', '2015/Unknown Location'),
     ('%year/%month - %city|%month', '2015/12 - Sunnyvale', '2015/12'),
 ])
 def test_fallback_of_an_unknown_location(full_path, known, unknown):

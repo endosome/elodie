@@ -74,7 +74,7 @@ jobs:
         env:
           # Location tests need a MapQuest key, set it as a repository secret
           ELODIE_MAPQUEST_KEY: ${{ secrets.ELODIE_MAPQUEST_KEY }}
-        run: pytest elodie/tests -v --cov=elodie --cov-report=xml
+        run: pytest elodie/tests -v --cov --cov-report=xml
 
       - name: Run tests in another time zone
         # Dates must not depend on the time zone of the computer, the tests
@@ -83,6 +83,13 @@ jobs:
         env:
           ELODIE_MAPQUEST_KEY: ${{ secrets.ELODIE_MAPQUEST_KEY }}
           ELODIE_TEST_TZ: America/New_York
+        run: pytest elodie/tests -q -n auto --dist loadgroup
+
+      - name: Run tests with the threads of the import
+        # They are only used from 8 files on, most tests import one
+        if: matrix.python-version == '3.12' && matrix.os == 'ubuntu-26.04'
+        env:
+          ELODIE_TEST_THREADS: 1
         run: pytest elodie/tests -q -n auto --dist loadgroup
 
       - name: Upload coverage to Coveralls

@@ -17,7 +17,7 @@ from click.testing import CliRunner
 
 import helper
 from elodie import geolocation, localstorage
-from elodie.external.pyexiftool import ExifTool, file_argument, output_argument
+from elodie.external.pyexiftool import ExifTool, file_argument, has_line_break, output_argument
 from elodie.localstorage import Db
 from elodie.media.photo import Photo
 from elodie.tests.elodie_test import elodie, elodie_path
@@ -67,6 +67,17 @@ def test_no_argument_of_exiftool_can_contain_a_line_break():
     for read in (ExifTool().get_metadata, lambda p: ExifTool().get_tag('XMP:Title', p)):
         with pytest.raises(ValueError):
             read('/tmp/a\n-ver.jpg')
+
+
+@pytest.mark.parametrize('name', ['a\n-ver', 'a\r-ver', b'a\n-ver', b'a\r-ver', '/tmp/a\n'])
+def test_a_file_with_a_line_break_is_no_argument(name):
+    # Each of the functions refuses it, not only execute()
+    for argument in (file_argument, output_argument, has_line_break):
+        if argument is has_line_break:
+            assert argument(name) and not argument(name[:1])
+        else:
+            with pytest.raises(ValueError):
+                argument(name)
 
 
 def test_file_arguments(tmp_path, monkeypatch):
@@ -145,6 +156,7 @@ def test_a_name_which_fits_is_not_shortened():
     ('%date-%title-%original_name.%extension', None, 'c.JPG', '2015-c.jpg'),
     ('%title-%date.%extension', None, 'c.JPG', '2015.jpg'),
     ('%title-%date.%extension', 'x', 'c.JPG', 'x-2015.jpg'),
+    ('[%date]%original_name-%title.%extension', None, 'c.JPG', '[2015]c.jpg'),
     # A placeholder in a value is text
     ('%date-%original_name-%title.%extension', None, '100%title.JPG', '2015-100%title.jpg'),
     ('%original_name %date.%extension', None, r'a\1b.JPG', 'a-1b 2015.jpg'),
@@ -342,3 +354,80 @@ def test_a_text_file_is_imported_with_automatic_albums(tmp_path):
     with mock.patch.object(elodie, 'get_auto_albums_config', return_value=AutoAlbumsConfig()):
         result = _import(helper.get_file('valid.txt'), tmp_path / 'library')
     assert 'Success                        1' in result.output, result.output
+
+
+@not_on_windows
+def test_generate_db_with_a_line_break_in_a_name(tmp_path):
+    # Its checksum is known, ExifTool is not asked about it. The others are
+    for name in ('a\n-ver.jpg', 'b.jpg'):
+        shutil.copy(helper.get_file('plain.jpg'), str(tmp_path / name))
+    with open(str(tmp_path / 'b.jpg'), 'ab') as f:
+        f.write(b'other')
+    result = CliRunner().invoke(elodie._generate_db, ['--source', str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert sorted(dict(Db.shared().all()).values()) == sorted(str(p) for p in tmp_path.iterdir())
+
+
+@pytest.mark.skipif(helper.is_windows() or not hasattr(os, 'geteuid') or os.geteuid() == 0, reason='root reads all files')
+def test_verify_tells_an_unreadable_file_from_a_missing_one(tmp_path, capsys):
+    paths = [shutil.copy(helper.get_file('plain.jpg'), str(tmp_path / name)) for name in ('ok.jpg', 'locked.jpg', 'gone.jpg')]
+    db = Db.shared()
+    for i, path in enumerate(paths):
+        with open(path, 'ab') as f:
+            f.write(b'%d' % i)
+        db.add_hash(db.checksum(path), path)
+    os.chmod(paths[1], 0)
+    os.remove(paths[2])
+
+    result = CliRunner().invoke(elodie._verify, [])
+
+    assert result.exit_code == 1
+    assert 'Could not read %s' % paths[1] in result.output
+    assert 'Could not read %s' % paths[2] not in result.output
+    assert 'Success                        1' in result.output and 'Error                          2' in result.output
+
+
+def test_the_index_follows_a_replaced_location_db():
+    db = Db.shared()
+    db.location_db = []
+    db.add_location(10.0, 10.0, 'old')
+    assert db.get_location_name(10.0, 10.0, 100) == 'old'
+    # Longer than the one before
+    db.location_db = [{'lat': 20.0, 'long': 20.0, 'name': 'a'}, {'lat': 30.0, 'long': 30.0, 'name': 'b'}]
+    assert [db.get_location_name(x, x, 100) for x in (10.0, 20.0, 30.0)] == [None, 'a', 'b']
+
+
+@pytest.mark.parametrize('workers', ['0', '1', '2'])
+def test_generate_db_with_few_workers_starts_no_other_exiftool(tmp_path, monkeypatch, workers):
+    monkeypatch.setenv('ELODIE_WORKERS', workers)
+    with open(helper.get_file('plain.jpg'), 'rb') as f:
+        content = f.read()
+    for i in range(51):
+        (tmp_path / ('%d.jpg' % i)).write_bytes(content + b'%d' % i)
+    with mock.patch.object(ExifTool, 'another', autospec=True, side_effect=ExifTool.another) as another:
+        assert CliRunner().invoke(elodie._generate_db, ['--source', str(tmp_path)]).exit_code == 0
+    assert another.call_count == (2 if workers == '2' else 0)
+    assert len(dict(Db.shared().all())) == 51
+
+
+def test_plugins_are_told_whether_a_file_was_imported_or_updated(tmp_path):
+    with mock.patch.object(elodie.FILESYSTEM.plugins, 'run_all_after', return_value=True) as after:
+        _import(helper.get_file('plain.jpg'), tmp_path)
+        (path,) = _imported(tmp_path)
+        CliRunner().invoke(elodie._update, ['--title', 'x', str(tmp_path / path)])
+    assert [call[1]['updated'] for call in after.call_args_list] == [False, True]
+
+
+def test_an_error_is_not_forgotten_when_the_last_file_was_imported(tmp_path):
+    (tmp_path / 'source').mkdir()
+    (tmp_path / 'source' / 'a.jpg').write_bytes(b'no photo')
+    shutil.copy(helper.get_file('plain.jpg'), str(tmp_path / 'source' / 'b.jpg'))
+    result = _import(tmp_path / 'source', tmp_path / 'library')
+    assert 'Success                        1' in result.output and 'Error                          1' in result.output
+    assert result.exit_code == 1
+
+
+@pytest.mark.parametrize('output', [[], [{}], [{'SourceFile': 'x'}]])
+def test_a_place_exiftool_does_not_know(output):
+    with mock.patch.object(ExifTool, 'execute_json', return_value=output):
+        assert geolocation.exiftool_coordinates_by_name('Nowhere, NV') is None

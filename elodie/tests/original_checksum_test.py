@@ -149,3 +149,25 @@ def test_only_a_checksum_is_read(tmp_path, value):
 
     assert (value in dict(Db.shared().all())) == (value == 'a' * 64)
     assert len(dict(Db.shared().all())) == (3 if value == 'a' * 64 else 2)
+
+
+def test_a_file_with_an_original_name_is_not_changed(tmp_path):
+    # Its copy has the checksum itself, nothing has to be written to it
+    source = _copy('with-original-name.jpg', tmp_path / 'source')
+    _import(source, tmp_path / 'library')
+    (path,) = _files(tmp_path / 'library')
+    assert helper.checksum(path) == helper.checksum(source)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Other systems do not allow such names')
+def test_undecodable_and_other_names_together(tmp_path):
+    # Read together the first one changes how the second one is decoded
+    library = tmp_path / 'library'
+    expected = {}
+    for i, name in enumerate((os.fsdecode(b'caf\xe9.jpg'), 'za\u017c\xf3\u0142\u0107.jpg', 'c.jpg')):
+        path = _copy('plain.jpg', library, name)
+        ExifTool().execute(b'-overwrite_original', b'-%s=%064d' % (KEY.encode(), i), os.fsencode(path))
+        expected['%064d' % i] = path
+    _generate_db(library)
+    found = dict(Db.shared().all())
+    assert {key: found.get(key) for key in expected} == expected

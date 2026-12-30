@@ -94,6 +94,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e TZ=Europe/Warsaw \
 
 The tests do not call the MapQuest API, which is billed, and need no key. `elodie/tests/conftest.py` answers its requests with saved results (`_MQ_REVERSE` and `_MQ_FORWARD`), so a test with a new location needs an entry there. `ELODIE_LIVE_MAPQUEST=1 MAPQUEST_KEY=... pytest ...` uses the real API.
 
+The threads of the import are only used from 8 files on, `ELODIE_TEST_THREADS=1 pytest ...` runs the tests with them. `ELODIE_TEST_TZ=America/New_York` runs them in another time zone. CI does both.
+
 Now you're ready to learn more about Elodie.
 
 <p align="center"><img src ="creative/logo@300x.png" /></p>

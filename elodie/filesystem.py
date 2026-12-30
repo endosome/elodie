@@ -389,8 +389,13 @@ class FileSystem(object):
                            else values[match.group(1)]),
             name)
 
-        return self.limit_file_name(self.capitalize_name(
+        name = self.limit_file_name(self.capitalize_name(
             CONTROL_CHARACTERS.sub('', name)))
+        if name.strip() in ('', '.', '..'):
+            # The path would be the one of a folder, i.e. for %original_name
+            #  without %extension
+            return '_'
+        return name
 
     def limit_file_name(self, name):
         """Shorten a file name which is too long for the file system, i.e.
@@ -398,6 +403,9 @@ class FileSystem(object):
         if len(os.fsencode(name)) <= MAXIMUM_NAME_BYTES:
             return name
         base, extension = os.path.splitext(name)
+        if len(os.fsencode(extension)) > 20:
+            # Text after a dot, [File] name can be without %extension
+            base, extension = name, ''
         return shorten(
             base, SHORTENED_BYTES - len(os.fsencode(extension))) + extension
 

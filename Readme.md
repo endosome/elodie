@@ -390,6 +390,8 @@ What this asks me to do is to name the last folder the same as the album I find 
 
 A fallback which combines placeholders, like `%album - %month`, is only used if all of its placeholders have a value. For example `full_path=%year/%album - %month|%month` results in `2015/Birthday Party - 12` for a photo with an album and in `2015/12` for one without.
 
+Without a fallback the folder of a photo without a location is `Unknown Location`. `%location|"."` or `%location|""` makes no folder for it, i.e. `full_path=%year/%month/%location|"."` results in `2015/12/Sunnyvale` and `2015/12`.
+
 #### How folder customization works
 
 You can construct your folder structure using a combination of the location, dates and camera make/model. Under the `Directory` section of your `config.ini` file you can define placeholder names and assign each a value. For example, `date=%Y-%m` would create a date placeholder with a value of YYYY-MM which would be filled in with the date from the EXIF on the photo.

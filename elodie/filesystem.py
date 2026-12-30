@@ -579,8 +579,11 @@ class FileSystem(object):
             # A folder which combines placeholders (i.e. %album - %month) is
             #  only used if all of them have a value. If no fallback does we
             #  use the first one which has any value. gh-534
+            # An unknown location has no value as well, "Unknown Location" is
+            #  only used without a fallback which has one. gh-245 gh-397
             partial_path = None
-            for this_part in path_part:
+            unknown_location = None
+            for position, this_part in enumerate(path_part):
                 part, mask = this_part
                 if self.is_combined_part(part):
                     this_path, values = self.parse_combined_part(
@@ -589,7 +592,15 @@ class FileSystem(object):
                 else:
                     this_path = self.get_dynamic_path(part, mask, metadata)
                     complete = True
-                if this_path and complete:
+                if (position < len(path_part) - 1 and
+                        self.is_location_unknown(part, mask, metadata)):
+                    if unknown_location is None:
+                        unknown_location = this_path
+                    continue
+                if (complete and (this_path or (
+                        # %location|"" is no folder
+                        unknown_location and
+                        self.is_fallback_string(part)))):
                     path.append(this_path.strip())
                     # We break as soon as we have a value to append
                     # Else we continue for fallbacks
@@ -597,8 +608,8 @@ class FileSystem(object):
                 if this_path and partial_path is None:
                     partial_path = this_path
             else:
-                if partial_path:
-                    path.append(partial_path.strip())
+                if partial_path or unknown_location:
+                    path.append((partial_path or unknown_location).strip())
         # Values come from metadata, i.e. an album. A / makes a subfolder
         #  but . and .. must not leave the folder.
         folders = []
@@ -614,6 +625,23 @@ class FileSystem(object):
             # i.e. %album for a file without an album
             return ''
         return os.path.join(*folders)
+
+    def is_location_unknown(self, part, mask, metadata):
+        """Whether a part of a folder contains the name of a place and the
+        file has no location or it was not found.
+
+        :returns: bool
+        """
+        if self.is_fallback_string(part):
+            return False
+        names = [part] + re.findall('%([a-z_]+)',
+                                    mask if part == 'custom' else part)
+        if not any(name in ('location', 'city', 'state', 'country')
+                   for name in names):
+            return False
+        place_name = geolocation.place_name(
+            metadata['latitude'], metadata['longitude'])
+        return place_name.get('default') == geolocation.__DEFAULT_LOCATION__
 
     def get_dynamic_path(self, part, mask, metadata):
         """Parse a specific folder's name given a mask and metadata.

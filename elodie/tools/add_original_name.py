@@ -7,6 +7,8 @@ from elodie import constants
 from elodie import geolocation
 from elodie import log
 from elodie.compatability import _decode
+from elodie.dependencies import get_exiftool
+from elodie.external.pyexiftool import ExifTool
 from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
 from elodie.media.base import Base, get_all_subclasses
@@ -43,6 +45,10 @@ def add_original_name(source, subclasses):
         return
 
     metadata = media.get_metadata()
+    if metadata is None:
+        print('{} is not a valid media object'.format(source))
+        return
+
     if metadata['original_name'] is not None:
         print('{} already has OriginalFileName...Skipping'.format(source))
         return
@@ -71,4 +77,6 @@ def parse_original_name_from_media(metadata):
     return '{}.{}'.format(trimmed_base_name, extension)
 
 if __name__ == "__main__":
-    main(sys.argv)
+    with ExifTool(executable_=get_exiftool(), addedargs=[
+            '-config', '"{}"'.format(constants.exiftool_config)]):
+        main(sys.argv)

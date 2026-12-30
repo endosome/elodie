@@ -10,7 +10,7 @@ In order to upload the photos to Google Photos you need to run the following com
 ```
 
 That command will execute the batch() method on all plugins, including this one.
-This plugin's batch() function reads all files from the database file and attempts to 
+This plugin's batch() function reads all files from the database file and attempts to
     upload them to Google Photos.
 This plugin does not aim to keep Google Photos in sync.
 Once a photo is uploaded it's removed from the database and no records are kept thereafter.
@@ -36,23 +36,23 @@ from elodie.plugins.plugins import PluginBase
 
 class GooglePhotos(PluginBase):
     """A class to execute plugin actions.
-       
+
        Requires a config file with the following configurations set.
        secrets_file:
             The full file path where to find the downloaded secrets.
        auth_file:
             The full file path where to store authenticated tokens.
-    
+
     """
 
     __name__ = 'GooglePhotos'
 
     def __init__(self):
-        super(GooglePhotos, self).__init__()
+        super().__init__()
         self.upload_url = 'https://photoslibrary.googleapis.com/v1/uploads'
         self.media_create_url = 'https://photoslibrary.googleapis.com/v1/mediaItems:batchCreate'
         self.scopes = ['https://www.googleapis.com/auth/photoslibrary.appendonly']
-        
+
         self.secrets_file = None
         if('secrets_file' in self.config_for_plugin):
             self.secrets_file = self.config_for_plugin['secrets_file']
@@ -65,10 +65,10 @@ class GooglePhotos(PluginBase):
     def after(self, file_path, destination_folder, final_file_path, metadata):
         extension = metadata['extension']
         if(extension in Photo.extensions or extension in Video.extensions):
-            self.log(u'Added {} to db.'.format(final_file_path))
+            self.log('Added {} to db.'.format(final_file_path))
             self.db.set(final_file_path, metadata['original_name'])
         else:
-            self.log(u'Skipping {} which is not a supported media type.'.format(final_file_path))
+            self.log('Skipping {} which is not a supported media type.'.format(final_file_path))
 
     def after_update(self, file_path, destination_folder, final_file_path,
                      metadata):
@@ -101,7 +101,7 @@ class GooglePhotos(PluginBase):
 
     def set_session(self):
         # Try to load credentials from an auth file.
-        # If it doesn't exist or is not valid then catch the 
+        # If it doesn't exist or is not valid then catch the
         #  exception and reauthenticate.
         try:
             creds = Credentials.from_authorized_user_file(self.auth_file, self.scopes)
@@ -128,7 +128,8 @@ class GooglePhotos(PluginBase):
                 with os.fdopen(handle, 'w') as f:
                     os.chmod(self.auth_file, 0o600)
                     f.write(json.dumps(cred_dict))
-            except Exception:
+            except Exception as e:
+                self.display('Could not log in to Google Photos: {}'.format(e))
                 return
 
         self.session = AuthorizedSession(creds)
@@ -139,7 +140,7 @@ class GooglePhotos(PluginBase):
         if constants.dry_run:
             print(f"[DRY-RUN][GooglePhotos] Would upload photo: {path_to_photo}")
             return True
-            
+
         self.set_session()
         if(self.session is None):
             self.log('Could not initialize session')
@@ -172,5 +173,5 @@ class GooglePhotos(PluginBase):
         ):
             self.log('Creating new media item failed: {}'.format(json.dumps(resp)))
             return None
-        
+
         return resp['newMediaItemResults'][0]

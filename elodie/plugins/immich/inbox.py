@@ -56,16 +56,14 @@ MAX_TAGS = 1000
 
 class InboxRejected(Exception):
     """A sidecar which is not taken. The message says why."""
-    pass
 
 
 class InboxUnstorable(InboxRejected):
     """The file cannot store the edit (i.e. MKV, which ExifTool cannot write):
     the sidecar stays the only place which has it."""
-    pass
 
 
-class Edit(object):
+class Edit:
     """The edits found in a sidecar, a field Immich did not edit is None."""
 
     def __init__(self):
@@ -102,7 +100,7 @@ def check_sidecar(path, owner_uid):
     try:
         info = os.lstat(path)
     except OSError as e:
-        raise InboxRejected('cannot be read: {}'.format(e))
+        raise InboxRejected('cannot be read: {}'.format(e)) from e
     if not stat.S_ISREG(info.st_mode):
         raise InboxRejected('is not a regular file')
     if info.st_nlink != 1:
@@ -142,7 +140,7 @@ def parse_date(value):
     try:
         date = datetime.datetime(*[int(g) for g in match.groups()[:6]])
     except ValueError:
-        raise InboxRejected('has the date {!r}'.format(value))
+        raise InboxRejected('has the date {!r}'.format(value)) from None
     offset = match.group(7)
     if offset:
         delta = dates.parse_offset(offset)
@@ -163,7 +161,7 @@ def read_sidecar(path, owner_uid):
     try:
         data = ExifTool().execute_json('-a', file_argument(path))[0]
     except Exception as e:
-        raise InboxRejected('cannot be parsed: {}'.format(e))
+        raise InboxRejected('cannot be parsed: {}'.format(e)) from e
     foreign = sorted(key for key in data
                      if key != 'SourceFile' and
                      not key.startswith(IGNORED_GROUPS) and
@@ -187,7 +185,7 @@ def read_sidecar(path, owner_uid):
                 value = float(data[key])
             except (TypeError, ValueError):
                 raise InboxRejected('has the {} {!r}'.format(
-                    name, data[key]))
+                    name, data[key])) from None
             if not -limit <= value <= limit:
                 raise InboxRejected('has the {} {!r}'.format(name, value))
             setattr(edit, name, value)
@@ -238,7 +236,7 @@ def merge_tags(edit_tags, file_tags):
     return own + [t for t in kept if t not in own]
 
 
-class Journal(object):
+class Journal:
     """Records the values of a file before the inbox overwrites them, so a
     mistaken edit can be undone. One JSON object per line.
     """
@@ -249,7 +247,7 @@ class Journal(object):
     def record(self, file_path, before, after):
         entry = {'time': int(time.time()), 'file': file_path,
                  'before': before, 'after': after}
-        with open(self.path, 'a') as f:
+        with open(self.path, 'a', encoding='utf-8') as f:
             f.write(json.dumps(entry, sort_keys=True) + '\n')
             f.flush()
             os.fsync(f.fileno())
@@ -386,7 +384,7 @@ def take_sidecar(path, owner_uid):
     try:
         os.rename(sidecar, working)
     except OSError as e:
-        raise InboxRejected('cannot be taken: {}'.format(e))
+        raise InboxRejected('cannot be taken: {}'.format(e)) from e
     try:
         return read_sidecar(working, owner_uid), working
     except InboxRejected:

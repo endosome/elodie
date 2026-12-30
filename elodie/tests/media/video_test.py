@@ -1,4 +1,3 @@
-# -*- coding: utf-8
 # Project imports
 import calendar
 import os
@@ -15,7 +14,6 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirna
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 
 import helper
-from elodie.media.media import Media
 from elodie.media.video import Video
 from elodie.external.pyexiftool import ExifTool
 
@@ -206,7 +204,7 @@ def test_set_title():
     shutil.copyfile(helper.get_file('video.mov'), origin)
 
     video = Video(origin)
-    origin_metadata = video.get_metadata()
+    video.get_metadata()
 
     status = video.set_title('my video title')
 
@@ -226,9 +224,9 @@ def test_set_title_non_ascii():
     shutil.copyfile(helper.get_file('video.mov'), origin)
 
     video = Video(origin)
-    origin_metadata = video.get_metadata()
+    video.get_metadata()
 
-    unicode_title = u'形声字 / 形聲字' 
+    unicode_title = '形声字 / 形聲字'
     status = video.set_title(unicode_title)
 
     assert status == True, status

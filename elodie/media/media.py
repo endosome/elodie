@@ -32,7 +32,7 @@ class Media(Base):
     }
 
     def __init__(self, source=None):
-        super(Media, self).__init__(source)
+        super().__init__(source)
         self.exif_map = {
             'date_taken': [
                 'EXIF:DateTimeOriginal',
@@ -108,7 +108,7 @@ class Media(Base):
             # Cast coordinate to a float due to a bug in exiftool's
             #   -json output format.
             # https://github.com/jmathai/elodie/issues/171
-            # http://u88.n24.queensu.ca/exiftool/forum/index.php/topic,7952.0.html  # noqa
+            # http://u88.n24.queensu.ca/exiftool/forum/index.php/topic,7952.0.html
             this_coordinate = float(exif[key])
 
             # Only EXIF stores the position without its sign, ExifTool gives
@@ -244,7 +244,7 @@ class Media(Base):
 
         :param str file_path: Path of the copy.
         """
-        copy = super(Media, self).for_copy(file_path)
+        copy = super().for_copy(file_path)
         copy.exif_metadata = self.exif_metadata
         return copy
 
@@ -277,7 +277,7 @@ class Media(Base):
             return
         self.exiftool_attributes = None
         self.exif_metadata = None
-        super(Media, self).reset_cache()
+        super().reset_cache()
 
     def set_album(self, album):
         """Set album for a photo
@@ -295,7 +295,7 @@ class Media(Base):
         if not album:
             # Remove the album from all keys it is read from, otherwise the
             #  value of a fallback key would become the album.
-            tags = {key: '' for key in self.album_keys}
+            tags = dict.fromkeys(self.album_keys, '')
         status = self.__set_tags(tags)
         self.reset_cache()
 
@@ -356,8 +356,7 @@ class Media(Base):
                            description=description):
             return True
 
-        tags = {key: description for key in
-                [self.description_key] + self.description_extra_keys}
+        tags = dict.fromkeys([self.description_key] + self.description_extra_keys, description)
         status = self.__set_tags(tags)
         self.reset_cache()
 
@@ -713,7 +712,7 @@ class Media(Base):
 
     def set_rating(self, rating):
         """Set rating for a photo
-        
+
         :param rating: Rating value or empty string to remove rating
         :returns: bool
         """

@@ -1,11 +1,9 @@
-# -*- coding: utf-8
 # Project imports
 import os
 import sys
 
 from datetime import datetime
 import shutil
-import tempfile
 import time
 import unittest.mock as mock
 
@@ -15,7 +13,6 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirna
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 
 import helper
-from elodie.media.media import Media
 from elodie.media.photo import Photo
 
 
@@ -340,7 +337,7 @@ def test_set_title():
     shutil.copyfile(helper.get_file('plain.jpg'), origin)
 
     photo = Photo(origin)
-    origin_metadata = photo.get_metadata()
+    photo.get_metadata()
 
     status = photo.set_title('my photo title')
 
@@ -360,9 +357,9 @@ def test_set_title_non_ascii():
     shutil.copyfile(helper.get_file('plain.jpg'), origin)
 
     photo = Photo(origin)
-    origin_metadata = photo.get_metadata()
+    photo.get_metadata()
 
-    unicode_title = u'形声字 / 形聲字'
+    unicode_title = '形声字 / 形聲字'
 
     status = photo.set_title(unicode_title)
     assert status == True, status

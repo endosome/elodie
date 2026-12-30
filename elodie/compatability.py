@@ -6,12 +6,12 @@ import tempfile
 from elodie import constants
 
 
-def _decode(string, encoding=sys.getfilesystemencoding()):
+def _decode(string, encoding=None):
     """Return paths given as bytes (i.e. by the command line on some
     systems) as str.
     """
     if isinstance(string, bytes):
-        return string.decode(encoding)
+        return string.decode(encoding or sys.getfilesystemencoding())
 
     return string
 

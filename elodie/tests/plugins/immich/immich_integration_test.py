@@ -38,7 +38,7 @@ pytestmark = [
 ]
 
 
-class Server(object):
+class Server:
     """Access to the test Immich with all permissions to set up the tests."""
 
     def __init__(self, folder):
@@ -66,7 +66,7 @@ class Server(object):
                 expected.add(self.prefix + relative.replace(os.sep, '/'))
         self.call('POST', '/libraries/%s/scan' % ENV['LIBRARY_ID'])
         for _ in range(120):
-            paths = set(a['originalPath'] for a in self.assets().values())
+            paths = {a['originalPath'] for a in self.assets().values()}
             if paths == expected:
                 return
             time.sleep(0.5)

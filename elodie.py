@@ -28,10 +28,11 @@ from elodie.compatability import _decode
 from elodie.config import load_config
 from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
-from elodie.media.base import Base, get_all_subclasses, is_apple_double
+from elodie.media.base import get_all_subclasses, is_apple_double
 from elodie.media.media import Media
-from elodie.media.text import Text
-from elodie.media.audio import Audio
+# Not used here, but get_all_subclasses() only finds imported classes
+from elodie.media.text import Text  # noqa: F401
+from elodie.media.audio import Audio  # noqa: F401
 from elodie.media.photo import Photo
 from elodie.media.video import Video
 from elodie.repair import is_unwritable, repair
@@ -497,7 +498,7 @@ def _batch(debug, dry_run):
     plugins = Plugins()
     if not plugins.run_batch():
         sys.exit(1)
-       
+
 
 @click.command('import')
 @click.option('--destination', type=click.Path(file_okay=False),
@@ -730,7 +731,7 @@ def _generate_db(source, debug):
     if not os.path.isdir(source):
         log.error('Source is not a valid directory %s' % source)
         sys.exit(1)
-        
+
     db = Db.shared()
     db.backup_hash_db()
 
@@ -973,7 +974,7 @@ def update_media(media, current_file, destination, album, location, time,
 
     dest_path = FILESYSTEM.process_file(current_file, destination,
         updated_media, move=True, allowDuplicate=True, dest_path=dest_path)
-    log.info(u'%s -> %s' % (current_file, dest_path))
+    log.info('%s -> %s' % (current_file, dest_path))
     log.all('{"source":"%s", "destination":"%s"}' % (current_file,
                                                        dest_path))
     # If the folder we moved the file out of or its parent are empty
@@ -1183,7 +1184,7 @@ def _folder_albums_errors(command):
         try:
             return command(*args, **kwargs)
         except folder_albums.FolderAlbumsError as e:
-            raise click.ClickException(str(e))
+            raise click.ClickException(str(e)) from e
     return reported
 
 
@@ -1262,7 +1263,7 @@ def _folder_albums_list(inventory, albums, previous, delimiter, ignore, output):
         try:
             re.compile(pattern)
         except re.error as e:
-            raise click.BadParameter('%s: %s' % (pattern, e), param_hint='--ignore')
+            raise click.BadParameter('%s: %s' % (pattern, e), param_hint='--ignore') from e
     rows = folder_albums.build_list(
         folder_albums.merge_inventories(inventory), known,
         folder_albums.read_list(previous) if previous else None, ignore)
@@ -1585,8 +1586,8 @@ if __name__ == '__main__':
     print_all_names()
     #Initialize ExifTool Subprocess
     exiftool_addedargs = [
-       u'-config',
-        u'"{}"'.format(constants.exiftool_config)
+       '-config',
+        '"{}"'.format(constants.exiftool_config)
     ]
     with ExifTool(executable_=get_exiftool(), addedargs=exiftool_addedargs) as et:
         main()

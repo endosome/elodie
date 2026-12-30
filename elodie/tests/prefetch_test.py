@@ -128,7 +128,7 @@ def test_result_is_the_one_without_threads(tmp_path, options):
              for key, value in hash_db.items()]))
 
     assert results[0][1], results[0][0]
-    for expected, actual in zip(*results):
+    for expected, actual in zip(*results, strict=True):
         assert actual == expected
 
 
@@ -184,6 +184,7 @@ def test_a_plugin_which_changes_the_source_before_it_is_copied(tmp_path):
     def before(self, path, destination):
         with open(path, 'ab') as f:
             f.write(b'changed')
+        return True
     with mock.patch.object(elodie.FILESYSTEM.plugins.__class__, 'run_all_before', before):
         _import(tmp_path / 'source', tmp_path / 'library')
 
@@ -348,7 +349,7 @@ def test_a_stopped_import_leaves_no_process_and_can_be_repeated(tmp_path, name):
         time.sleep(0.1)
     assert not left
 
-    copies = [p for p in (tmp_path / 'library').rglob('*.jpg')]
+    copies = list((tmp_path / 'library').rglob('*.jpg'))
     assert 5 <= len(copies) < 60
     if name != 'SIGKILL':
         assert 'Traceback' not in output, output
@@ -369,7 +370,6 @@ def test_few_files_need_no_threads(tmp_path, monkeypatch):
 
 
 def test_number_of_workers(monkeypatch, capsys):
-    from elodie.config import load_config
     config = {'Performance': {'workers': '7'}}
     with mock.patch('elodie.workers.load_config', return_value=config):
         assert workers.count() == 3

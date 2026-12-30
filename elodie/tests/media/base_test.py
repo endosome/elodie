@@ -2,15 +2,9 @@
 import os
 import sys
 
-import hashlib
-import random
-import re
 import shutil
-import string
-import tempfile
 
 import pytest
-import time
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))))
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
@@ -33,7 +27,7 @@ def test_get_class_by_file_without_extension():
     base_file = helper.get_file('withoutextension')
 
     cls = Base.get_class_by_file(base_file, [Audio, Text, Photo, Video])
-    
+
     assert cls is None, cls
 
 def test_get_original_name():
@@ -41,7 +35,7 @@ def test_get_original_name():
 
     origin = '%s/%s' % (folder, 'with-original-name.jpg')
     file = helper.get_file('with-original-name.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     media = Media.get_class_by_file(origin, [Photo])
@@ -54,7 +48,7 @@ def test_get_original_name_invalid_file():
 
     origin = '%s/%s' % (folder, 'invalid.jpg')
     file = helper.get_file('invalid.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     media = Media.get_class_by_file(origin, [Photo])

@@ -108,7 +108,7 @@ def test_googlephotos_upload(mock_get_config_file):
 
     gp.set_session()
     status = gp.upload(helper.get_file('plain.jpg'))
-    
+
     assert status is not None, status
 
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-googlephotos-upload-session-fail' % gettempdir())
@@ -125,7 +125,7 @@ def test_googlephotos_upload_session_fail(mock_get_config_file):
 
     gp.set_session()
     status = gp.upload(helper.get_file('plain.jpg'))
-    
+
     assert status is None, status
 
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-googlephotos-upload-invalid-empty' % gettempdir())
@@ -142,7 +142,7 @@ def test_googlephotos_upload_invalid_empty(mock_get_config_file):
 
     gp.set_session()
     status = gp.upload(helper.get_file('invalid.jpg'))
-    
+
     assert status is None, status
 
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-googlephotos-upload-dne' % gettempdir())
@@ -159,7 +159,7 @@ def test_googlephotos_upload_dne(mock_get_config_file):
 
     gp.set_session()
     status = gp.upload('/file/does/not/exist')
-    
+
     assert status is None, status
 
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-googlephotos-batch' % gettempdir())
@@ -188,10 +188,10 @@ def test_googlephotos_batch(mock_get_config_file):
     if hasattr(load_config, 'config'):
         del load_config.config
 
-        
+
     gp.set_session()
     status = gp.upload(helper.get_file('invalid.jpg'))
-    
+
     assert status is None, status
 
 @mock.patch('elodie.constants.dry_run', True)
@@ -211,10 +211,10 @@ def test_googlephotos_upload_dry_run(mock_get_config_file, mock_print):
 
     # In dry-run mode, upload should return True without making HTTP requests
     status = gp.upload(helper.get_file('plain.jpg'))
-    
+
     # Should return True (success) in dry-run mode
     assert status is True, status
-    
+
     # Should print dry-run message
     expected_file_path = helper.get_file('plain.jpg')
     mock_print.assert_called_once_with(f"[DRY-RUN][GooglePhotos] Would upload photo: {expected_file_path}")
@@ -241,18 +241,18 @@ def test_googlephotos_batch_dry_run(mock_get_config_file, mock_print):
 
     # Run batch in dry-run mode
     status, count = gp.batch()
-    
+
     # Should succeed and count uploads
     assert status is True, status
     assert count == 2, count
-    
+
     # Verify dry-run messages were printed for uploads and database queue removals (ignore other display messages)
     upload_calls = [call for call in mock_print.call_args_list if '[DRY-RUN][GooglePhotos] Would upload photo:' in str(call)]
     db_delete_calls = [call for call in mock_print.call_args_list if '[DRY-RUN][GooglePhotos] Would delete from plugin database:' in str(call)]
-    
+
     assert len(upload_calls) == 2, f"Expected 2 upload calls, got {len(upload_calls)}"
     assert len(db_delete_calls) == 2, f"Expected 2 database queue removal calls, got {len(db_delete_calls)}"
-    
+
     # Verify data still exists in database (wasn't actually deleted)
     remaining_data = gp.db.get_all()
     assert len(remaining_data) == 2, remaining_data

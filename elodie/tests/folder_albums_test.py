@@ -160,7 +160,7 @@ def test_journal_of_an_interrupted_run(tmp_path):
 
 # --- the commands, with ExifTool on real files
 
-class Library(object):
+class Library:
     """Originals in folders, imported without their folders as albums, as the first import was."""
 
     def __init__(self, tmp_path):

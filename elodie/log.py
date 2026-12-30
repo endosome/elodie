@@ -37,7 +37,7 @@ def replay(messages):
 
 def all(message):
     _print(message)
-    
+
 
 def info(message):
     _print_debug(message)

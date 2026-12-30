@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirna
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 
 import helper
-from elodie.external.pyexiftool import ExifTool, fsencode
+from elodie.external.pyexiftool import ExifTool
 
 def test_fsencode_with_non_ascii_characters():
     # gh-379: on systems whose file system encoding cannot represent a name
@@ -28,29 +28,29 @@ def test_fsencode_with_non_ascii_characters():
 
 def test_exiftool_with_non_ascii_file():
     """Test that ExifTool can process files with non-ASCII characters in paths.
-    
+
     This is an integration test that reproduces the specific JSON parsing error
     from issue #379.
     """
     # Create a temporary file with non-ASCII characters in the path
     test_dir = os.path.join(tempfile.mkdtemp(), "фото_сад_café")
     test_file = os.path.join(test_dir, "тест_файл_été.jpg")
-    
+
     # Get a real test image using helper function
     source_file = helper.get_file('with-album.jpg')
-    
+
     assert source_file, "Test image file not found - helper.get_file('with-album.jpg') returned None"
-    
+
     try:
         os.makedirs(test_dir, exist_ok=True)
         shutil.copy2(source_file, test_file)
-        
+
         # Use the test-session ExifTool process from conftest.py.
         result = ExifTool().execute_json(test_file)
         assert result[0]['SourceFile'] == test_file
         # The metadata of the file was read
         assert result[0].get('XMP:Album') == 'Test Album', result[0]
-            
+
     finally:
         # Cleanup
         if os.path.exists(test_file):
@@ -182,7 +182,7 @@ def test_exiftool_exits_when_elodie_is_killed():
     elodie.kill()
     elodie.wait()
     running = True
-    for i in range(100):
+    for _i in range(100):
         if not _is_running(pid):
             running = False
             break

@@ -1,0 +1,28 @@
+# Elodie is not installed as a package, this file only configures the linter:
+#   pip install -r elodie/tests/requirements.txt && ruff check
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+# Only the preview rules which are named
+preview = true
+explicit-preview-rules = true
+select = [
+    "E4", "E7", "E9", "W",  # pycodestyle without line lengths
+    "F",                    # pyflakes: unused or undefined names
+    "B",                    # bugbear: likely bugs
+    "C4", "PIE", "PLE",
+    "UP",                   # syntax of old Python versions
+    "RUF100",               # noqa without a reason
+]
+ignore = [
+    "UP031", "UP032",  # % and format() are fine, a template can have both
+]
+
+[tool.ruff.lint.per-file-ignores]
+# sys.path is set before the imports. Results are compared with == True since
+#  1 or a text would be wrong
+"elodie/tests/*" = ["E402", "E711", "E712"]
+# Raises exceptions on purpose, with an undefined name
+"elodie/plugins/runtimeerror/runtimeerror.py" = ["F821"]

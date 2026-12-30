@@ -13,7 +13,7 @@ from elodie import constants
 
 
 def test_init_writes_files():
-    db = Db()
+    Db()
 
     assert os.path.isfile(constants.hash_db()) == True
     assert os.path.isfile(constants.location_db()) == True
@@ -32,7 +32,7 @@ def test_add_hash_default_do_not_write():
     # Instnatiate new db class to confirm random_key does not exist
     db2 = Db()
     assert db2.check_hash(random_key) == False
-    
+
 def test_add_hash_explicit_do_not_write():
     db = Db()
 
@@ -47,7 +47,7 @@ def test_add_hash_explicit_do_not_write():
     # Instnatiate new db class to confirm random_key does not exist
     db2 = Db()
     assert db2.check_hash(random_key) == False
-    
+
 def test_add_hash_explicit_write():
     db = Db()
 
@@ -68,9 +68,9 @@ def test_backup_hash_db():
     backup_file_name = db.backup_hash_db()
     file_exists = os.path.isfile(backup_file_name)
     os.remove(backup_file_name)
-    
+
     assert file_exists, backup_file_name
-    
+
 def test_check_hash_exists():
     db = Db()
 
@@ -81,7 +81,7 @@ def test_check_hash_exists():
     db.add_hash(random_key, random_value, False)
 
     assert db.check_hash(random_key) == True, 'Lookup for hash did not return True'
-    
+
 def test_check_hash_does_not_exist():
     db = Db()
 
@@ -99,7 +99,7 @@ def test_get_hash_exists():
     db.add_hash(random_key, random_value, False)
 
     assert db.get_hash(random_key) == random_value, 'Lookup for hash that exists did not return value'
-    
+
 def test_get_hash_does_not_exist():
     db = Db()
 
@@ -131,7 +131,7 @@ def test_get_all_empty():
     db.reset_hash_db()
 
     counter = 0
-    for key, value in db.all():
+    for _key, _value in db.all():
         counter += 1
 
     # there's a final iteration because of the generator
@@ -145,7 +145,7 @@ def test_reset_hash_db():
 
     # Test with explicit False value as 3rd param
     db.add_hash(random_key, random_value, False)
-    
+
     assert random_key in db.hash_db, random_key
     db.reset_hash_db()
     assert random_key not in db.hash_db, random_key
@@ -196,7 +196,7 @@ def test_get_location_name():
     latitude, longitude, name = helper.get_test_location()
     db.add_location(latitude, longitude, name)
 
-    
+
     # 1 meter
     retrieved_name = db.get_location_name(latitude, longitude, 1)
 
@@ -234,7 +234,7 @@ def test_get_location_name_outside_threshold():
 
 def test_get_location_coordinates_exists():
     db = Db()
-    
+
     latitude, longitude, name = helper.get_test_location()
 
     name = '%s-%s' % (name, helper.random_string(10))
@@ -251,7 +251,7 @@ def test_get_location_coordinates_exists():
 
 def test_get_location_coordinates_does_not_exists():
     db = Db()
-    
+
     latitude, longitude, name = helper.get_test_location()
 
     name = '%s-%s' % (name, helper.random_string(10))
@@ -479,7 +479,7 @@ def test_writes_at_the_same_time_do_not_fail():
     def write(n):
         db = Db()
         db.add_hash('key%d' % n, 'value')
-        for i in range(30):
+        for _i in range(30):
             try:
                 db.update_hash_db()
             except Exception as e:

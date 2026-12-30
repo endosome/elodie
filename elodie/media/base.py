@@ -16,7 +16,7 @@ import os
 from elodie import constants
 
 
-class Base(object):
+class Base:
 
     """The base class for all media objects.
 
@@ -252,7 +252,6 @@ class Base(object):
         """Write the changes of the setters together with write_batched().
         Only media files written with ExifTool support it.
         """
-        pass
 
     def write_batched(self):
         """Write the changes since batch_writes().

@@ -1,4 +1,3 @@
-# -*- coding: utf-8
 # Project imports
 import os
 import unittest.mock as mock
@@ -7,7 +6,6 @@ import sys
 
 from datetime import datetime
 import shutil
-import tempfile
 import time
 
 import pytest
@@ -16,7 +14,6 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirna
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 
 import helper
-from elodie.media.base import Base
 from elodie.media.text import Text
 
 
@@ -104,7 +101,7 @@ def test_set_album():
     text = Text(origin)
     metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents = f.read()
 
@@ -117,7 +114,7 @@ def test_set_album():
     text_new = Text(origin)
     metadata_new = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -150,7 +147,7 @@ def test_set_title():
     text = Text(origin)
     metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents = f.read()
 
@@ -163,7 +160,7 @@ def test_set_title():
     text_new = Text(origin)
     metadata_new = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -182,7 +179,7 @@ def test_set_date_taken():
     text = Text(origin)
     metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents = f.read()
 
@@ -194,7 +191,7 @@ def test_set_date_taken():
     text_new = Text(origin)
     metadata_new = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -212,7 +209,7 @@ def test_set_location():
     text = Text(origin)
     origin_metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents = f.read()
 
@@ -228,7 +225,7 @@ def test_set_location():
     text_new = Text(origin)
     metadata = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -247,7 +244,7 @@ def test_set_album_without_header():
     text = Text(origin)
     metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         contents = f.read()
 
     album_name = 'Test Album'
@@ -259,7 +256,7 @@ def test_set_album_without_header():
     text_new = Text(origin)
     metadata_new = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -277,7 +274,7 @@ def test_set_date_taken_without_header():
     text = Text(origin)
     metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         contents = f.read()
 
     assert helper.time_convert((2013, 9, 30, 7, 6, 5, 0, 273, 0)) != metadata['date_taken'], metadata['date_taken']
@@ -288,7 +285,7 @@ def test_set_date_taken_without_header():
     text_new = Text(origin)
     metadata_new = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -306,7 +303,7 @@ def test_set_location_without_header():
     text = Text(origin)
     origin_metadata = text.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         contents = f.read()
 
     # Verify that original photo has different location info that what we
@@ -321,7 +318,7 @@ def test_set_location_without_header():
     text_new = Text(origin)
     metadata = text_new.get_metadata()
 
-    with open(origin, 'r') as f:
+    with open(origin) as f:
         f.readline()
         contents_new = f.read()
         assert contents == contents_new, contents_new
@@ -369,11 +366,11 @@ def test_set_original_name_with_arg():
 def test_parse_metadata_line_with_non_utf8_encoding():
     # Test for gh-440: Crash on text file NOT containing us-ascii or utf-8 in first line
     text = Text(helper.get_file('cp1252.txt'))
-    
+
     # This should not raise a UnicodeDecodeError
     # The method should handle non-UTF-8 files gracefully
     text.parse_metadata_line()
-    
+
     # Should be able to get metadata without crashing
     metadata = text.get_metadata()
     assert metadata is not None
@@ -397,7 +394,7 @@ def test_set_album_with_utf8_content_on_windows(monkeypatch):
     temporary_folder, folder = helper.create_working_folder()
 
     # \u0141 is encoded as C5 81 in UTF-8 and 0x81 is undefined in cp1252
-    body = u'\u0141\xf3d\u017a\n'.encode('utf-8')
+    body = '\u0141\xf3d\u017a\n'.encode('utf-8')
     status, album, body_updated = _write_and_set_album(folder, body)
 
     shutil.rmtree(folder)

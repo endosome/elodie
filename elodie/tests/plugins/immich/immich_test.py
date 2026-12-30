@@ -29,7 +29,7 @@ from elodie.plugins.immich.immich import (
 EXTERNAL_LIBRARY_PATH = '/external/library'
 
 
-class FakeImmich(object):
+class FakeImmich:
     """In-memory Immich with the methods of ImmichApiClient.
 
     scan() does what Immich 3.2 does with an external library: a file at a
@@ -59,7 +59,7 @@ class FakeImmich(object):
     def scan(self):
         own = [a for a in self.assets.values() if a['ownerId'] == 'me']
         found = set()
-        for dirname, dirnames, filenames in os.walk(self.library):
+        for dirname, _dirnames, filenames in os.walk(self.library):
             for filename in filenames:
                 if filename.endswith(('.xmp', '.elodie-inbox')) or filename.startswith('.'):
                     # Sidecars are no assets
@@ -105,7 +105,7 @@ class FakeImmich(object):
         album_id = 'album-%d' % next(self.ids)
         self.albums[album_id] = {
             'albumName': name, 'createdAt': '2026-01-01T00:00:%02d' % len(self.albums),
-            'owner': owner, 'assetIds': set(self.asset_for(n)['id'] for n in asset_names)}
+            'owner': owner, 'assetIds': {self.asset_for(n)['id'] for n in asset_names}}
         return album_id
 
     def album_id(self, name):
@@ -1374,7 +1374,7 @@ def test_a_file_is_written_once_and_verify_accepts_it(library, immich):
 
 
 def test_a_file_which_could_not_be_written_is_tried_again_after_a_week(library, immich):
-    path = create_file(library, 'clip.webm', 'video.webm')
+    create_file(library, 'clip.webm', 'video.webm')
     immich.scan()
     run_batch(immich)
     immich.add_album('Trip', ['clip.webm'])
@@ -2003,7 +2003,7 @@ def test_a_detected_face_in_a_person_without_a_name_is_named(library, immich):
 
 
 def test_faces_are_only_restored_once_immich_had_time_to_detect_them(library, immich):
-    path = create_photo(library, 'a.jpg')
+    create_photo(library, 'a.jpg')
     immich.scan()
     configure(sync_people='yes', sync_faces='yes')    # 60 minutes
     faces_of(immich, 'a.jpg', face('Ann', 100, 80, 300, 240))
@@ -2035,7 +2035,7 @@ def manifest_file(library):
 
 def test_the_manifest_keeps_what_belongs_to_no_file_and_brings_it_back_on_a_rebuilt_immich(library, immich):
     import json
-    path = create_photo(library, 'a.jpg')
+    create_photo(library, 'a.jpg')
     create_photo(library, 'b.jpg')
     immich.scan()
     configure(sync_people='yes', sync_faces='yes', sync_manifest='yes', faces_restore_after_minutes=0)

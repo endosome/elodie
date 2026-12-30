@@ -1,10 +1,8 @@
-# -*- coding: utf-8
 # Project imports
 import os
 import sys
 
 import shutil
-import tempfile
 import time
 import datetime
 import unittest.mock as mock
@@ -15,7 +13,6 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirna
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 
 import helper
-from elodie.media.media import Media
 from elodie.media.video import Video
 from elodie.media.audio import Audio
 
@@ -168,7 +165,7 @@ def test_set_title():
     shutil.copyfile(helper.get_file('audio.m4a'), origin)
 
     audio = Audio(origin)
-    origin_metadata = audio.get_metadata()
+    audio.get_metadata()
 
     status = audio.set_title('my audio title')
 
@@ -188,9 +185,9 @@ def test_set_title_non_ascii():
     shutil.copyfile(helper.get_file('audio.m4a'), origin)
 
     audio = Audio(origin)
-    origin_metadata = audio.get_metadata()
+    audio.get_metadata()
 
-    unicode_title = u'形声字 / 形聲字'
+    unicode_title = '形声字 / 形聲字'
     status = audio.set_title(unicode_title)
 
     assert status == True, status

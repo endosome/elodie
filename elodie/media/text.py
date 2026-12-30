@@ -37,7 +37,7 @@ class Text(Base):
     extensions = ('txt',)
 
     def __init__(self, source=None):
-        super(Text, self).__init__(source)
+        super().__init__(source)
         self.reset_cache()
 
     def get_album(self):
@@ -83,7 +83,7 @@ class Text(Base):
 
     def get_metadata(self):
         self.parse_metadata_line()
-        return super(Text, self).get_metadata()
+        return super().get_metadata()
 
     def get_string_from_metadata_line(self, key):
         """Get a value from the metadata line as a string. The JSON can
@@ -105,7 +105,7 @@ class Text(Base):
                 'original_name' in self.metadata_line):
             return self.get_string_from_metadata_line('original_name')
 
-        return super(Text, self).get_original_name()
+        return super().get_original_name()
 
     def get_title(self):
         self.parse_metadata_line()
@@ -120,7 +120,7 @@ class Text(Base):
         """Resets any internal cache
         """
         self.metadata_line = None
-        super(Text, self).reset_cache()
+        super().reset_cache()
 
     def set_album(self, name):
         if self.skip_write('set_album', (name,), album=name):
@@ -200,7 +200,7 @@ class Text(Base):
 
         # Metadata values end up in file names and logs so we drop bytes
         #  which are not valid UTF-8 instead of escaping them.
-        with open(source, 'r', encoding='utf-8', errors='ignore') as f:
+        with open(source, encoding='utf-8', errors='ignore') as f:
             first_line = f.readline().strip()
 
         try:

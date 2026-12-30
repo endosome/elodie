@@ -38,8 +38,8 @@ def copy(tmp_path, name):
     return path
 
 
-EDIT = dict(Description='Café <b> & "x"', DateTimeOriginal='2025-01-02T08:15:00.000+01:00',
-            GPSLatitude=-33.8688, GPSLongitude=151.2093, TagsList=['Trip/Sydney', 'Family'])
+EDIT = {'Description': 'Café <b> & "x"', 'DateTimeOriginal': '2025-01-02T08:15:00.000+01:00',
+            'GPSLatitude': -33.8688, 'GPSLongitude': 151.2093, 'TagsList': ['Trip/Sydney', 'Family']}
 
 
 def test_a_sidecar_of_immich_is_read(tmp_path):

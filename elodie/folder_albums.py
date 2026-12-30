@@ -104,7 +104,7 @@ def read_inventory(paths):
                     yield {'folder': str(record['folder']), 'name': str(record['name']),
                            'checksums': [str(c) for c in record['checksums']]}
                 except (ValueError, KeyError, TypeError) as e:
-                    raise FolderAlbumsError('%s, line %d is not a record of an inventory: %s' % (path, number, e))
+                    raise FolderAlbumsError('%s, line %d is not a record of an inventory: %s' % (path, number, e)) from e
 
 
 def merge_inventories(paths):
@@ -208,7 +208,7 @@ def read_list(path):
         with open(path, encoding='utf-8-sig', errors='surrogateescape', newline='') as handle:
             content = handle.read()
     except OSError as e:
-        raise FolderAlbumsError('Could not read the list: %s' % e)
+        raise FolderAlbumsError('Could not read the list: %s' % e) from e
     header = content.split('\n', 1)[0]
     delimiter = max(',;\t', key=header.count)
     reader = csv.DictReader(io.StringIO(content, newline=''), delimiter=delimiter)
@@ -266,7 +266,7 @@ def remove_albums(current, albums):
     return ALBUM_SEPARATOR.join(name for name in kept if name and name not in albums)
 
 
-class Journal(object):
+class Journal:
     """What was written to which file. A file is known by its checksums: they stay when it is moved.
 
     ``start`` is written before a file is changed and ``done`` after it, so a file whose write failed or was interrupted is
@@ -295,7 +295,7 @@ class Journal(object):
                     with open(self.path, 'r+', encoding='utf-8') as handle:
                         handle.truncate(len('\n'.join(lines[:number]).encode('utf-8')) + (1 if number else 0))
                     continue
-                raise FolderAlbumsError('%s, line %d is damaged' % (self.path, number + 1))
+                raise FolderAlbumsError('%s, line %d is damaged' % (self.path, number + 1)) from None
             self._take(entry)
 
     def _take(self, entry):

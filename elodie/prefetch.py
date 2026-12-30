@@ -66,7 +66,7 @@ def signature_of(path):
             stat.st_ctime_ns)
 
 
-class Prepared(object):
+class Prepared:
     """What is known about a file which will be imported."""
 
     def __init__(self, source):
@@ -102,7 +102,7 @@ def _remove(path):
         pass
 
 
-class Prefetcher(object):
+class Prefetcher:
     """Prepares files in threads, to use with ``with``.
 
     :param list files: Paths in the order in which they are imported.

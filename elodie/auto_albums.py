@@ -26,7 +26,7 @@ DEFAULT_NAMES = ('Screenshot_*', 'Screenshot *', 'Screenshot-*', 'Screen Shot *'
                  'screenshot-from-*')
 
 
-class AutoAlbumsConfig(object):
+class AutoAlbumsConfig:
     """The settings of the [AutoAlbums] section of config.ini, with the defaults of the plan."""
 
     def __init__(self, album='Screenshots', tag=True, sizes=DEFAULT_SIZES, tools=DEFAULT_TOOLS, names=DEFAULT_NAMES,

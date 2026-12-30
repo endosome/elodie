@@ -36,19 +36,19 @@ class SidecarMedia(Photo):
     def get_exiftool_attributes(self):
         if not os.path.exists(self.source):
             return {}
-        return super(SidecarMedia, self).get_exiftool_attributes()
+        return super().get_exiftool_attributes()
 
     def get_date_taken(self):
         # A file without a sidecar has an empty state; the date of a file
         #  comes from the file itself, never from here
         if not os.path.exists(self.source):
             return None
-        return super(SidecarMedia, self).get_date_taken()
+        return super().get_date_taken()
 
     def get_region_info(self):
         if not os.path.exists(self.source):
             return None, []
-        return super(SidecarMedia, self).get_region_info()
+        return super().get_region_info()
 
 
 def open_for_writing(path):
@@ -67,7 +67,7 @@ def open_for_writing(path):
             os.chmod(copy, 0o644)
             os.replace(copy, sidecar)
     else:
-        with open(sidecar, 'w'):
+        with open(sidecar, 'w', encoding='utf-8'):
             pass
         os.chmod(sidecar, 0o644)
     return SidecarMedia(sidecar)

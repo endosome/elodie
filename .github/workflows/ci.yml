@@ -11,6 +11,21 @@ permissions:
 #  from October to November 2026 (actions/runner-images#14748): the Ubuntu
 #  release changes with a commit, not in the middle of a release.
 jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check the code with ruff
+        # The version of the tests, rules are in pyproject.toml
+        run: |
+          pip install "$(grep '^ruff==' elodie/tests/requirements.txt)"
+          ruff check --output-format github
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:

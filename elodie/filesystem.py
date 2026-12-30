@@ -42,7 +42,7 @@ def shorten(name, maximum):
     return os.fsencode(name)[:maximum].decode('utf-8', 'ignore').rstrip(' .-')
 
 
-class FileSystem(object):
+class FileSystem:
     """A class for interacting with the file system."""
 
     def __init__(self):
@@ -109,7 +109,7 @@ class FileSystem(object):
             else:
                 print(f"[DRY-RUN] Would {operation_type}: {src}")
             return True  # Simulate success
-        
+
         # Perform actual operation. The cached listings of the directories
         #  are updated if nothing else changed them in the meantime.
         src_modified = self.get_directory_modified(src)
@@ -177,7 +177,7 @@ class FileSystem(object):
 
         return False
 
-    def get_all_files(self, path, extensions=None, exclude_regex_list=set()):
+    def get_all_files(self, path, extensions=None, exclude_regex_list=()):
         """Recursively get all files which match a path and extension.
 
         :param str path string: Path to start recursive file listing
@@ -193,9 +193,9 @@ class FileSystem(object):
 
         # Create a list of compiled regular expressions to match against the file path
         compiled_regex_list = [re.compile(regex) for regex in exclude_regex_list]
-        for dirname, dirnames, filenames in os.walk(path):
+        for dirname, _dirnames, filenames in os.walk(path):
             for filename in filenames:
-                # If file extension is in `extensions` 
+                # If file extension is in `extensions`
                 # And if file path is not in exclude regexes
                 # Then append to the list
                 filename_path = os.path.join(dirname, filename)
@@ -441,7 +441,7 @@ class FileSystem(object):
 
         # Find all subpatterns of name that map to the components of the file's
         #  name.
-        #  I.e. %date-%original_name-%title.%extension => ['date', 'original_name', 'title', 'extension'] #noqa
+        #  I.e. %date-%original_name-%title.%extension => ['date', 'original_name', 'title', 'extension']
         path_parts = re.findall(
                          r'(\%[a-z_]+)',
                          config_file['name']
@@ -843,7 +843,7 @@ class FileSystem(object):
                 self.duplicate_of = checksum_file
                 return None
             else:
-                log.info('%s matched checksum but file not found at %s.' % (  # noqa
+                log.info('%s matched checksum but file not found at %s.' % (
                     _file,
                     checksum_file
                 ))
@@ -931,7 +931,7 @@ class FileSystem(object):
         # Run `before()` for every loaded plugin and if any of them raise an exception
         #  then we skip importing the file and log a message.
         plugins_run_before_status = self.plugins.run_all_before(_file, destination)
-        if(plugins_run_before_status == False):
+        if(not plugins_run_before_status):
             log.warn('At least one plugin pre-run failed for %s' % _file)
             return
 
@@ -942,7 +942,7 @@ class FileSystem(object):
             if (os.path.exists(dest_path) and
                     not self.is_same_file(_file, dest_path) and
                     not filecmp.cmp(_file, dest_path, shallow=False)):
-                print('%s was not imported since a different file exists at %s' % (_file, dest_path))  # noqa
+                print('%s was not imported since a different file exists at %s' % (_file, dest_path))
                 return
         else:
             dest_path = self.get_destination_path(
@@ -1024,7 +1024,7 @@ class FileSystem(object):
         #  then we skip importing the file and log a message.
         plugins_run_after_status = self.plugins.run_all_after(
             _file, destination, dest_path, metadata, updated=move is True)
-        if(plugins_run_after_status == False):
+        if(not plugins_run_after_status):
             log.warn('At least one plugin pre-run failed for %s' % _file)
             return
 
@@ -1362,7 +1362,7 @@ class FileSystem(object):
             if not any(self.is_same_file(sidecar, path) or
                        filecmp.cmp(sidecar, path, shallow=False)
                        for path in existing):
-                print('Sidecar %s was not imported since %s was imported before with a different sidecar %s' % (sidecar, _file, existing[0]))  # noqa
+                print('Sidecar %s was not imported since %s was imported before with a different sidecar %s' % (sidecar, _file, existing[0]))
                 continue
             # The same sidecar is in the library already
             if (move and not self.is_sidecar_shared(sidecar, _file) and
@@ -1402,7 +1402,7 @@ class FileSystem(object):
             keep_source = move and self.is_sidecar_shared(sidecar, _file)
             if os.path.exists(dest_sidecar):
                 if not filecmp.cmp(dest_sidecar, sidecar, shallow=False):
-                    print('Sidecar %s was not imported since a different file exists at %s' % (sidecar, dest_sidecar))  # noqa
+                    print('Sidecar %s was not imported since a different file exists at %s' % (sidecar, dest_sidecar))
                     continue
                 # The same sidecar was imported with another file already
                 if move and not keep_source:
@@ -1553,9 +1553,9 @@ class FileSystem(object):
             base_name
         )
         if(year_month_day_match is not None):
-            (year, month, day, hour, minute, second) = year_month_day_match.groups()  # noqa
+            (year, month, day, hour, minute, second) = year_month_day_match.groups()
             date_taken = time.strptime(
-                '{}-{}-{} {}:{}:{}'.format(year, month, day, hour, minute, second),  # noqa
+                '{}-{}-{} {}:{}:{}'.format(year, month, day, hour, minute, second),
                 '%Y-%m-%d %H:%M:%S'
             )
 
@@ -1574,7 +1574,7 @@ class FileSystem(object):
             else:
                 print(f"[DRY-RUN] Would set utime from metadata for: {file_path}")
 
-    def should_exclude(self, path, regex_list=set(), needs_compiled=False):
+    def should_exclude(self, path, regex_list=(), needs_compiled=False):
         if(len(regex_list) == 0):
             return False
 

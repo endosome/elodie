@@ -2,7 +2,6 @@
 
 import os
 import sys
-import unittest 
 
 from json import dumps
 from unittest.mock import patch
@@ -12,7 +11,6 @@ from io import StringIO
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))))
 
-from elodie import constants
 from elodie import log
 
 

@@ -3,9 +3,7 @@ import pytest
 import unittest.mock as mock
 import os
 import random
-import re
 import sys
-from unittest.mock import patch
 from tempfile import gettempdir
 
 
@@ -19,7 +17,7 @@ from elodie.localstorage import Db
 
 def test_decimal_to_dms():
 
-    for x in range(0, 1000):
+    for x in range(1000):
         target_decimal_value = random.uniform(0.0, 180.0)
         if(x % 2 == 1):
             target_decimal_value = target_decimal_value * -1
@@ -49,7 +47,7 @@ def test_dms_to_decimal_negative_sign():
 
 def test_dms_string_latitude():
 
-    for x in range(0, 5):
+    for x in range(5):
         target_decimal_value = random.uniform(0.0, 180.0)
         if(x % 2 == 1):
             target_decimal_value = target_decimal_value * -1
@@ -64,7 +62,7 @@ def test_dms_string_latitude():
 
 def test_dms_string_longitude():
 
-    for x in range(0, 5):
+    for x in range(5):
         target_decimal_value = random.uniform(0.0, 180.0)
         if(x % 2 == 1):
             target_decimal_value = target_decimal_value * -1
@@ -80,7 +78,7 @@ def test_dms_string_longitude():
 def test_exiftool_coordinates_by_name_sunnyvale():
     """Test ExifTool coordinates lookup for Sunnyvale, California."""
     result = geolocation.exiftool_coordinates_by_name("Sunnyvale, California")
-    
+
     assert result is not None, "Should find coordinates for Sunnyvale, California"
     assert 'latitude' in result and 'longitude' in result, "Should include lat/lon"
     assert abs(result['latitude'] - 37.3688) < 0.01, f"Latitude should be ~37.3688, got {result['latitude']}"
@@ -95,7 +93,7 @@ def test_exiftool_coordinates_by_name_invalid():
 def test_exiftool_coordinates_unavailable(mock_available):
     """Test ExifTool coordinates when ExifTool is not available."""
     mock_available.return_value = False
-    
+
     result = geolocation.exiftool_coordinates_by_name("Sunnyvale, California")
     assert result is None, "Should return None when ExifTool is unavailable"
 
@@ -108,7 +106,7 @@ def test_exiftool_place_name_sunnyvale():
     """Test ExifTool place name lookup with known Sunnyvale coordinates."""
     lat, lon = 37.3688, -122.0365
     result = geolocation.exiftool_place_name(lat, lon)
-    
+
     assert result is not None, "Should find a location for Sunnyvale coordinates"
     assert 'city' in result, "Should include city information"
     assert 'default' in result, "Should include default location"
@@ -120,7 +118,7 @@ def test_exiftool_place_name_sunnyvale():
 def test_exiftool_place_name_unavailable(mock_available):
     """Test ExifTool place name when ExifTool is not available."""
     mock_available.return_value = False
-    
+
     result = geolocation.exiftool_place_name(37.3688, -122.0365)
     assert result is None, "Should return None when ExifTool is unavailable"
 
@@ -129,11 +127,11 @@ def test_exiftool_place_name_unavailable(mock_available):
 def test_coordinates_by_name_fallback_to_exiftool(mock_get_key):
     """Test that coordinates_by_name falls back to ExifTool when MapQuest key is not available."""
     result = geolocation.coordinates_by_name("Sunnyvale, California")
-    
+
     assert result is not None, "Should return coordinates using ExifTool fallback"
     assert 'latitude' in result and 'longitude' in result, "Should include lat/lon"
-    assert abs(result['latitude'] - 37.3688) < 0.01, f"Should get correct latitude from ExifTool"
-    assert abs(result['longitude'] - (-122.0365)) < 0.01, f"Should get correct longitude from ExifTool"
+    assert abs(result['latitude'] - 37.3688) < 0.01, "Should get correct latitude from ExifTool"
+    assert abs(result['longitude'] - (-122.0365)) < 0.01, "Should get correct longitude from ExifTool"
 
 def test_reverse_lookup_with_valid_key():
     res = geolocation.lookup(lat=37.368, lon=-122.03)
@@ -235,7 +233,7 @@ def test_place_name_fallback_to_exiftool(mock_get_key):
     # Test with known coordinates for Sunnyvale
     lat, lon = 37.3688, -122.0365
     result = geolocation.place_name(lat, lon)
-    
+
     assert result is not None, "Should return a result using ExifTool fallback"
     assert 'default' in result, "Should have default location"
     # Should get results from ExifTool, not the default "Unknown Location"
@@ -363,7 +361,7 @@ def test_lookup_when_mapquest_is_not_reachable(capsys):
     assert res is None
     assert 'MapQuest lookup failed: refused' in capsys.readouterr().err
 
-class _MapQuest(object):
+class _MapQuest:
     """A local MapQuest which answers with the given responses one after
     another: 'drop' closes the connection without a response, a number is
     an HTTP status and a dict is returned as JSON."""

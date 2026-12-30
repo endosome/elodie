@@ -30,7 +30,7 @@ class Video(Media):
                   'mkv', 'webm')
 
     def __init__(self, source=None):
-        super(Video, self).__init__(source)
+        super().__init__(source)
         self.exif_map['date_taken'] = [
             'QuickTime:CreationDate',
             'QuickTime:CreateDate',
@@ -69,7 +69,7 @@ class Video(Media):
 
         :returns: bool
         """
-        if not super(Video, self).is_valid():
+        if not super().is_valid():
             return False
 
         try:
@@ -106,7 +106,7 @@ class Video(Media):
             return None
 
         source = self.source
-        seconds_since_epoch = min(os.path.getmtime(source), os.path.getctime(source))  # noqa
+        seconds_since_epoch = min(os.path.getmtime(source), os.path.getctime(source))
 
         exif = self.get_exiftool_attributes() or {}
         for date_key in self.exif_map['date_taken']:

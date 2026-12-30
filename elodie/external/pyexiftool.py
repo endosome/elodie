@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # PyExifTool <http://github.com/smarnach/pyexiftool>
 # Copyright 2012 Sven Marnach. Enhancements by Leo Broska
 
@@ -55,7 +54,6 @@ Example usage::
                                          d["EXIF:DateTimeOriginal"]))
 """
 
-from __future__ import unicode_literals
 
 import sys
 import subprocess
@@ -67,11 +65,6 @@ import codecs
 import signal
 import threading
 
-
-try:        # Py3k compatibility
-    basestring
-except NameError:
-    basestring = (bytes, str)
 
 executable = "exiftool"
 """The name of the executable to run.
@@ -89,7 +82,7 @@ sentinel = b"{ready}"
 # some cases.
 block_size = 65536
 
-# constants related to keywords manipulations 
+# constants related to keywords manipulations
 KW_TAGNAME = "IPTC:Keywords"
 KW_REPLACE, KW_ADD, KW_REMOVE = range(3)
 
@@ -115,7 +108,7 @@ def _fscodec(encoding=None):
         Encode filename to the filesystem encoding with 'surrogateescape' error
         handler, return bytes unchanged. On Windows, use 'strict' error handler if
         the file system encoding is 'mbcs' (which is the default encoding).
-        
+
         If encoding fails, try UTF-8 as a fallback to handle non-ASCII characters.
         """
         if isinstance(filename, bytes):
@@ -196,27 +189,27 @@ def strip_nl (s):
 # Note: They are quite fragile, beacsue teh just parse the output text from exiftool
 def check_ok (result):
     """Evaluates the output from a exiftool write operation (e.g. `set_tags`)
-    
+
     The argument is the result from the execute method.
-    
+
     The result is True or False.
     """
-    return not result is None and (not "due to errors" in result)
+    return result is not None and ("due to errors" not in result)
 
 def format_error (result):
     """Evaluates the output from a exiftool write operation (e.g. `set_tags`)
-    
+
     The argument is the result from the execute method.
-    
+
     The result is a human readable one-line string.
     """
     if check_ok (result):
         return 'exiftool finished probably properly. ("%s")' % strip_nl(result)
-    else:        
+    else:
         if result is None:
             return "exiftool operation can't be evaluated: No result given"
         else:
-            return 'exiftool finished with error: "%s"' % strip_nl(result) 
+            return 'exiftool finished with error: "%s"' % strip_nl(result)
 
 def _get_prctl():
     """prctl() of the C library on Linux, None elsewhere. It is looked up
@@ -266,10 +259,10 @@ class Singleton(type):
         if own is not None:
             return own
         if cls.instance is None:
-            cls.instance = super(Singleton, cls).__call__(*args, **kwargs)
+            cls.instance = super().__call__(*args, **kwargs)
         return cls.instance
 
-class ExifTool(object, metaclass=Singleton):
+class ExifTool(metaclass=Singleton):
     """Run the `exiftool` command-line tool and communicate to it.
 
     You can pass two arguments to the constructor:
@@ -309,7 +302,7 @@ class ExifTool(object, metaclass=Singleton):
     """
 
     def __init__(self, executable_=None, addedargs=None):
-        
+
         if executable_ is None:
             self.executable = executable
         else:
@@ -321,7 +314,7 @@ class ExifTool(object, metaclass=Singleton):
             self.addedargs = addedargs
         else:
             raise TypeError("addedargs not a list of strings")
-        
+
         self.running = False
         # Set by abort(), it is not started again
         self.aborted = False
@@ -346,7 +339,7 @@ class ExifTool(object, metaclass=Singleton):
         in every command you run with :py:meth:`execute()`.
         """
         if self.running:
-            warnings.warn("ExifTool already running; doing nothing.")
+            warnings.warn("ExifTool already running; doing nothing.", stacklevel=2)
             return
         # ExifTool only loads a config file given as the first argument, so
         #  -config is moved there from the common arguments. The path may
@@ -357,12 +350,12 @@ class ExifTool(object, metaclass=Singleton):
             index = addedargs.index('-config')
             configargs = ['-config', addedargs[index + 1].strip('"')]
             del addedargs[index:index + 2]
-        with open(os.devnull, "w") as devnull:
+        with open(os.devnull, "w", encoding="utf-8") as devnull:
             procargs = [self.executable] + configargs + [
                 "-stay_open", "True",  "-@", "-",
-                "-common_args", "-G", "-n"];
+                "-common_args", "-G", "-n"]
             procargs.extend(addedargs)
-            logging.debug(procargs) 
+            logging.debug(procargs)
             self._process = subprocess.Popen(
                 procargs,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -555,10 +548,10 @@ class ExifTool(object, metaclass=Singleton):
         """
         # Explicitly ruling out strings here because passing in a
         # string would lead to strange and hard-to-find errors
-        if isinstance(tags, basestring):
+        if isinstance(tags, (bytes, str)):
             raise TypeError("The argument 'tags' must be "
                             "an iterable of strings")
-        if isinstance(filenames, basestring):
+        if isinstance(filenames, (bytes, str)):
             raise TypeError("The argument 'filenames' must be "
                             "an iterable of strings")
         params = ["-" + t for t in tags]
@@ -612,31 +605,31 @@ class ExifTool(object, metaclass=Singleton):
 
         The format of the return value is the same as for
         :py:meth:`execute()`.
-        
+
         It can be passed into `check_ok()` and `format_error()`.
         """
         # Explicitly ruling out strings here because passing in a
         # string would lead to strange and hard-to-find errors
-        if isinstance(tags, basestring):
+        if isinstance(tags, (bytes, str)):
             raise TypeError("The argument 'tags' must be dictionary "
                             "of strings")
-        if isinstance(filenames, basestring):
+        if isinstance(filenames, (bytes, str)):
             raise TypeError("The argument 'filenames' must be "
                             "an iterable of strings")
-                
-        params = [u'-E']
+
+        params = ['-E']
         if any(tag.endswith('RegionInfo') for tag in tags):
             # Structures are written with their own syntax
-            params.append(u'-struct')
+            params.append('-struct')
         for tag, value in tags.items():
             if isinstance(value, (list, tuple)):
                 # A list tag: the empty assignment removes the old items, each
                 #  further one adds an item
-                params.append(u'-%s=' % tag)
+                params.append('-%s=' % tag)
                 for item in value:
-                    params.append(u'-%s=%s' % (tag, escape_value(item)))
+                    params.append('-%s=%s' % (tag, escape_value(item)))
             else:
-                params.append(u'-%s=%s' % (tag, escape_value(value)))
+                params.append('-%s=%s' % (tag, escape_value(value)))
 
         # A name which is not valid UTF-8, i.e. of an old disk, is a value as
         #  well (the original name)
@@ -651,39 +644,39 @@ class ExifTool(object, metaclass=Singleton):
 
         This is a convenience function derived from `set_tags_batch()`.
         Only difference is that it takes as last arugemnt only one file name
-        as a string. 
+        as a string.
         """
         return self.set_tags_batch(tags, [filename])
-    
+
     def set_keywords_batch(self, mode, keywords, filenames):
         """Modifies the keywords tag for the given files.
 
         The first argument is the operation mode:
         KW_REPLACE: Replace (i.e. set) the full keywords tag with `keywords`.
-        KW_ADD:     Add `keywords` to the keywords tag. 
+        KW_ADD:     Add `keywords` to the keywords tag.
                     If a keyword is present, just keep it.
-        KW_REMOVE:  Remove `keywords` from the keywords tag. 
+        KW_REMOVE:  Remove `keywords` from the keywords tag.
                     If a keyword wasn't present, just leave it.
 
-        The second argument is an iterable of key words.    
+        The second argument is an iterable of key words.
 
         The third argument is an iterable of file names.
 
         The format of the return value is the same as for
         :py:meth:`execute()`.
-        
+
         It can be passed into `check_ok()` and `format_error()`.
         """
         # Explicitly ruling out strings here because passing in a
         # string would lead to strange and hard-to-find errors
-        if isinstance(keywords, basestring):
+        if isinstance(keywords, (bytes, str)):
             raise TypeError("The argument 'keywords' must be "
                             "an iterable of strings")
-        if isinstance(filenames, basestring):
+        if isinstance(filenames, (bytes, str)):
             raise TypeError("The argument 'filenames' must be "
                             "an iterable of strings")
-                
-        params = [u'-E']
+
+        params = ['-E']
 
         kw_operation = {KW_REPLACE:"-%s=%s",
                         KW_ADD:"-%s+=%s",
@@ -697,12 +690,12 @@ class ExifTool(object, metaclass=Singleton):
         params.extend(file_argument(f) for f in filenames)
         logging.debug (params)
         return self.execute(*params)
-    
+
     def set_keywords(self, mode, keywords, filename):
         """Modifies the keywords tag for the given file.
 
         This is a convenience function derived from `set_keywords_batch()`.
         Only difference is that it takes as last argument only one file name
-        as a string. 
+        as a string.
         """
         return self.set_keywords_batch(mode, keywords, [filename])

@@ -5,8 +5,6 @@ import re
 import shutil
 import sys
 import time
-from datetime import datetime
-from datetime import timedelta
 from tempfile import gettempdir
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))))
@@ -19,7 +17,6 @@ from elodie.filesystem import FileSystem
 from elodie.localstorage import Db
 from elodie.media.audio import Audio
 from elodie.media.text import Text
-from elodie.media.media import Media
 from elodie.media.photo import Photo
 from elodie.media.video import Video
 from elodie.external.pyexiftool import ExifTool
@@ -174,7 +171,7 @@ def test_get_all_files_for_loop():
     files = set()
     files.update()
     counter = 0
-    for file in filesystem.get_all_files(folder):
+    for _file in filesystem.get_all_files(folder):
         counter += 1
     shutil.rmtree(folder)
 
@@ -264,7 +261,7 @@ def test_get_file_name_definition_default():
     name_template, definition = filesystem.get_file_name_definition()
 
     assert name_template == '%date-%original_name-%title.%extension', name_template
-    assert definition == [[('date', '%Y-%m-%d_%H-%M-%S')], [('original_name', '')], [('title', '')], [('extension', '')]], definition #noqa
+    assert definition == [[('date', '%Y-%m-%d_%H-%M-%S')], [('original_name', '')], [('title', '')], [('extension', '')]], definition
 
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-custom-filename' % gettempdir())
 def test_get_file_name_definition_custom(mock_get_config_file):
@@ -284,7 +281,7 @@ name=%date-%original_name.%extension
         del load_config.config
 
     assert name_template == '%date-%original_name.%extension', name_template
-    assert definition == [[('date', '%Y-%m-%b')], [('original_name', '')], [('extension', '')]], definition #noqa
+    assert definition == [[('date', '%Y-%m-%b')], [('original_name', '')], [('extension', '')]], definition
 
 def test_get_file_name_plain():
     filesystem = FileSystem()
@@ -306,7 +303,7 @@ def test_get_file_name_with_title():
     ('Hello, World!', 'hello,-world!'),
     ("Mom's Day", "mom's-day"),
     ('a/b\\c', 'a-b-c'),
-    (u'Zażółć Gęślą', u'zażółć-gęślą'),
+    ('Zażółć Gęślą', 'zażółć-gęślą'),
     ('UPPER case', 'upper-case'),
 ])
 def test_get_file_name_with_titles_is_unchanged(title, expected):
@@ -677,7 +674,7 @@ full_path=%year/%month/%location
     path = filesystem.get_folder_path(media.get_metadata())
     if hasattr(load_config, 'config'):
         del load_config.config
-        
+
     assert path == os.path.join('2015','12','Sunnyvale, CA'), path
 
 @mock.patch('elodie.config.get_config_file', return_value='%s/config.ini-get-folder-path-with-with-only-one-level' % gettempdir())
@@ -711,7 +708,7 @@ def test_parse_folder_name_default():
     if hasattr(load_config, 'config'):
         del load_config.config
     filesystem = FileSystem()
-    place_name = {'default': u'CA', 'country': u'US', 'state': u'CA', 'city': u'Sunnyvale'}
+    place_name = {'default': 'CA', 'country': 'US', 'state': 'CA', 'city': 'Sunnyvale'}
     mask = '%city'
     location_parts = re.findall('(%[^%]+)', mask)
     path = filesystem.parse_mask_for_location(mask, location_parts, place_name)
@@ -724,7 +721,7 @@ def test_parse_folder_name_multiple():
     if hasattr(load_config, 'config'):
         del load_config.config
     filesystem = FileSystem()
-    place_name = {'default': u'CA', 'country': u'US', 'state': u'CA', 'city': u'Sunnyvale'}
+    place_name = {'default': 'CA', 'country': 'US', 'state': 'CA', 'city': 'Sunnyvale'}
     mask = '%city-%state-%country'
     location_parts = re.findall('(%[^%]+)', mask)
     path = filesystem.parse_mask_for_location(mask, location_parts, place_name)
@@ -737,7 +734,7 @@ def test_parse_folder_name_static_chars():
     if hasattr(load_config, 'config'):
         del load_config.config
     filesystem = FileSystem()
-    place_name = {'default': u'CA', 'country': u'US', 'state': u'CA', 'city': u'Sunnyvale'}
+    place_name = {'default': 'CA', 'country': 'US', 'state': 'CA', 'city': 'Sunnyvale'}
     mask = '%city-is-the-city'
     location_parts = re.findall('(%[^%]+)', mask)
     path = filesystem.parse_mask_for_location(mask, location_parts, place_name)
@@ -750,7 +747,7 @@ def test_parse_folder_name_key_not_found():
     if hasattr(load_config, 'config'):
         del load_config.config
     filesystem = FileSystem()
-    place_name = {'default': u'CA', 'country': u'US', 'state': u'CA'}
+    place_name = {'default': 'CA', 'country': 'US', 'state': 'CA'}
     mask = '%city'
     location_parts = re.findall('(%[^%]+)', mask)
     path = filesystem.parse_mask_for_location(mask, location_parts, place_name)
@@ -763,7 +760,7 @@ def test_parse_folder_name_key_not_found_with_static_chars():
     if hasattr(load_config, 'config'):
         del load_config.config
     filesystem = FileSystem()
-    place_name = {'default': u'CA', 'country': u'US', 'state': u'CA'}
+    place_name = {'default': 'CA', 'country': 'US', 'state': 'CA'}
     mask = '%city-is-not-found'
     location_parts = re.findall('(%[^%]+)', mask)
     path = filesystem.parse_mask_for_location(mask, location_parts, place_name)
@@ -776,7 +773,7 @@ def test_parse_folder_name_multiple_keys_not_found():
     if hasattr(load_config, 'config'):
         del load_config.config
     filesystem = FileSystem()
-    place_name = {'default': u'US', 'country': u'US'}
+    place_name = {'default': 'US', 'country': 'US'}
     mask = '%city-%state'
     location_parts = re.findall('(%[^%]+)', mask)
     path = filesystem.parse_mask_for_location(mask, location_parts, place_name)
@@ -917,7 +914,7 @@ def test_process_file_no_exif_date_is_correct_gh_330():
     os.utime(origin, (atime, utime))
 
     media = Photo(origin)
-    metadata = media.get_metadata()
+    media.get_metadata()
 
     destination = filesystem.process_file(origin, temporary_folder, media, allowDuplicate=True)
 
@@ -1490,7 +1487,7 @@ full_path=%year/%album|%month|%"foo"/%month
         del load_config.config
     filesystem = FileSystem()
     path_definition = filesystem.get_folder_path_definition()
-    
+
     expected = [[('year', '%Y')], [('album', ''), ('month', '%M'), ('"foo"', '')], [('month', '%M')]]
     if hasattr(load_config, 'config'):
         del load_config.config
@@ -1506,7 +1503,7 @@ def test_file_operation_move_dry_run(mock_move, mock_print):
     """Test that move operation is logged but not executed in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('move', '/src/file.jpg', '/dst/file.jpg')
-    
+
     assert result == True
     mock_print.assert_called_once_with('[DRY-RUN] Would move: /src/file.jpg -> /dst/file.jpg')
     mock_move.assert_not_called()
@@ -1519,7 +1516,7 @@ def test_file_operation_copy_dry_run(mock_copy, mock_print):
     """Test that copy operation is logged but not executed in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('copy', '/src/file.jpg', '/dst/file.jpg')
-    
+
     assert result == True
     mock_print.assert_called_once_with('[DRY-RUN] Would copy: /src/file.jpg -> /dst/file.jpg')
     mock_copy.assert_not_called()
@@ -1532,7 +1529,7 @@ def test_file_operation_remove_dry_run(mock_remove, mock_print):
     """Test that remove operation is logged but not executed in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('remove', '/tmp/file_original')
-    
+
     assert result == True
     mock_print.assert_called_once_with('[DRY-RUN] Would remove: /tmp/file_original')
     mock_remove.assert_not_called()
@@ -1545,7 +1542,7 @@ def test_file_operation_send2trash_dry_run(mock_send2trash, mock_print):
     """Test that send2trash operation is logged but not executed in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('send2trash', '/tmp/file.jpg')
-    
+
     assert result == True
     mock_print.assert_called_once_with('[DRY-RUN] Would send2trash: /tmp/file.jpg')
     mock_send2trash.assert_not_called()
@@ -1557,7 +1554,7 @@ def test_file_operation_move_normal_mode(mock_move):
     """Test that move operation is executed normally when not in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('move', '/src/file.jpg', '/dst/file.jpg')
-    
+
     assert result == True
     mock_move.assert_called_once_with('/src/file.jpg', '/dst/file.jpg')
 
@@ -1568,7 +1565,7 @@ def test_file_operation_copy_normal_mode(mock_copy):
     """Test that copy operation is executed normally when not in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('copy', '/src/file.jpg', '/dst/file.jpg')
-    
+
     assert result == True
     mock_copy.assert_called_once_with('/src/file.jpg', '/dst/file.jpg')
 
@@ -1579,7 +1576,7 @@ def test_file_operation_remove_normal_mode(mock_remove):
     """Test that remove operation is executed normally when not in dry-run mode."""
     filesystem = FileSystem()
     result = filesystem._file_operation('remove', '/tmp/file_original')
-    
+
     assert result == True
     mock_remove.assert_called_once_with('/tmp/file_original')
 
@@ -1591,31 +1588,31 @@ def test_file_operation_remove_normal_mode(mock_remove):
 def test_process_file_dry_run_move_operation(mock_create_dir, mock_file_op, mock_print):
     """Test that process_file uses _file_operation for moves in dry-run mode."""
     filesystem = FileSystem()
-    
+
     # Create a temporary test file
     temp_dir = helper.temp_dir()
     src_file = helper.get_file('plain.jpg')
     test_file = os.path.join(temp_dir, 'test_plain.jpg')
     shutil.copyfile(src_file, test_file)
-    
+
     try:
         # Mock the media object
         media = Photo(test_file)
-        
+
         # Mock successful file operation
         mock_file_op.return_value = True
         mock_create_dir.return_value = True
-        
+
         # Call process_file with move=True
-        result = filesystem.process_file(test_file, temp_dir, media, move=True)
-        
+        filesystem.process_file(test_file, temp_dir, media, move=True)
+
         # Verify that _file_operation was called for the move
         mock_file_op.assert_called()
-        
+
         # Check that one of the calls was a move operation
         move_calls = [call for call in mock_file_op.call_args_list if call[0][0] == 'move']
         assert len(move_calls) > 0, "Expected at least one move operation call"
-        
+
     finally:
         # Clean up
         if os.path.exists(test_file):
@@ -1629,36 +1626,36 @@ def test_process_file_dry_run_move_operation(mock_create_dir, mock_file_op, mock
 def test_process_file_dry_run_copy_operation(mock_create_dir, mock_file_op, mock_print):
     """Test that process_file uses _file_operation for copies in dry-run mode."""
     filesystem = FileSystem()
-    
+
     # Create a temporary test file
     temp_dir = helper.temp_dir()
     src_file = helper.get_file('plain.jpg')
     test_file = os.path.join(temp_dir, 'test_plain_copy.jpg')
     shutil.copyfile(src_file, test_file)
-    
+
     try:
         # Mock the media object
         media = Photo(test_file)
-        
+
         # Mock successful file operation
         mock_file_op.return_value = True
         mock_create_dir.return_value = True
-        
+
         # Call process_file with move=False (copy mode)
-        result = filesystem.process_file(test_file, temp_dir, media, move=False)
-        
+        filesystem.process_file(test_file, temp_dir, media, move=False)
+
         # Verify that _file_operation was called
         mock_file_op.assert_called()
-        
+
         # Check that _file_operation was called for file operations
         # In copy mode, we expect either a copy operation or move operations for exiftool handling
         operation_calls = [call[0][0] for call in mock_file_op.call_args_list]
         assert len(operation_calls) > 0, "Expected at least one file operation call"
-        
+
         # Verify we have the expected operations (either copy or move for exiftool handling)
         expected_operations = {'copy', 'move'}
         assert any(op in expected_operations for op in operation_calls), f"Expected copy or move operations, got: {operation_calls}"
-        
+
     finally:
         # Clean up
         if os.path.exists(test_file):
@@ -1675,14 +1672,14 @@ def test_process_file_dry_run_real():
 
     media = Photo(origin)
     destination = filesystem.process_file(origin, temporary_folder, media, allowDuplicate=True)
-    
+
     # Should return destination path like normal mode
     assert destination is not None, "Should return destination path even in dry-run mode"
-    
+
     # But original file should still exist and destination file should not exist
     assert os.path.exists(origin), "Original file should still exist in dry-run mode"
     assert not os.path.exists(destination), "Destination file should not exist in dry-run mode"
-    
+
     # Clean up
     shutil.rmtree(temporary_folder)
 
@@ -2316,7 +2313,7 @@ def test_list_directory_is_cached_until_the_directory_changes():
 def test_list_directory_indexes_names_without_extension_ignoring_case():
     filesystem = FileSystem()
     temporary_folder, folder = helper.create_working_folder()
-    _create_files(folder, {name: 'x' for name in ('IMG_1.CR3', 'img_1.xmp', 'IMG_1.CR3.xmp', 'IMG_2.jpg')})
+    _create_files(folder, dict.fromkeys(('IMG_1.CR3', 'img_1.xmp', 'IMG_1.CR3.xmp', 'IMG_2.jpg'), 'x'))
 
     index = filesystem.list_directory(folder)
     missing = filesystem.list_directory(os.path.join(folder, 'missing'))

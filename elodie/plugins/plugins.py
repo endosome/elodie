@@ -4,32 +4,28 @@ Plugin object.
 .. moduleauthor:: Jaisen Mathai <jaisen@jmathai.com>
 """
 
-import io
 import os
 
 from json import dumps, loads
 from importlib import import_module
 
 from elodie import constants
-from os.path import dirname, dirname, isdir, isfile
+from os.path import dirname, isdir, isfile
 from os import mkdir
-from sys import exc_info
 from traceback import format_exc
 
 from elodie.compatability import _bytes
 from elodie.config import load_config_for_plugin, load_plugin_config
 from elodie.constants import application_directory
-from elodie import constants
 from elodie import log
 
 
 class ElodiePluginError(Exception):
     """Exception which can be thrown by plugins to return failures.
     """
-    pass
 
 
-class PluginBase(object):
+class PluginBase:
     """Base class which all plugins should inherit from.
        Defines stubs for all methods and exposes logging and database functionality
     """
@@ -68,7 +64,7 @@ class PluginBase(object):
             {self.__name__: msg}
         ))
 
-class PluginDb(object):
+class PluginDb:
     """A database module which provides a simple key/value database.
        The database is a JSON file located at %application_directory%/plugins/%pluginname.lower()%.json
     """
@@ -85,12 +81,12 @@ class PluginDb(object):
 
         # If the db file does not exist we initialize it
         if(not isfile(self.db_file)):
-            with io.open(self.db_file, 'wb') as f:
+            with open(self.db_file, 'wb') as f:
                 f.write(_bytes(dumps({})))
 
 
     def get(self, key):
-        with io.open(self.db_file, 'r') as f:
+        with open(self.db_file) as f:
             db = loads(f.read())
 
         if(key not in db):
@@ -102,8 +98,8 @@ class PluginDb(object):
         if constants.dry_run:
             print(f"[DRY-RUN][{self.plugin_name}] Would save to database '{key}': {value}")
             return
-        
-        with io.open(self.db_file, 'r') as f:
+
+        with open(self.db_file) as f:
             data = f.read()
             db = loads(data)
 
@@ -111,7 +107,7 @@ class PluginDb(object):
         self._write(db)
 
     def get_all(self):
-        with io.open(self.db_file, 'r') as f:
+        with open(self.db_file) as f:
             db = loads(f.read())
         return db
 
@@ -119,8 +115,8 @@ class PluginDb(object):
         if constants.dry_run:
             print(f"[DRY-RUN][{self.plugin_name}] Would delete from plugin database: {key}")
             return
-            
-        with io.open(self.db_file, 'r') as f:
+
+        with open(self.db_file) as f:
             db = loads(f.read())
 
         # delete key without throwing an exception
@@ -133,7 +129,7 @@ class PluginDb(object):
         new_content = dumps(db, ensure_ascii=False).encode('utf8')
         temporary_file = self.db_file + '.tmp'
         try:
-            with io.open(temporary_file, 'wb') as f:
+            with open(temporary_file, 'wb') as f:
                 f.write(new_content)
             os.replace(temporary_file, self.db_file)
         except BaseException:
@@ -142,7 +138,7 @@ class PluginDb(object):
             raise
 
 
-class Plugins(object):
+class Plugins:
     """Plugin object which manages all interaction with plugins.
        Exposes methods to load plugins and execute their methods.
     """
@@ -156,7 +152,7 @@ class Plugins(object):
         """Load plugins from config file.
         """
         # If plugins have been loaded then return
-        if self.loaded == True:
+        if self.loaded:
             return
 
         plugin_list = load_plugin_config()
@@ -167,7 +163,7 @@ class Plugins(object):
                 #  1. Load the module of the plugin.
                 #  2. Instantiate an object of the plugin's class.
                 #  3. Add the plugin to the list of plugins.
-                #  
+                #
                 #  #3 should only happen if #2 doesn't throw an error
                 this_module = import_module('elodie.plugins.{}.{}'.format(plugin_lower, plugin_lower))
                 self.classes[plugin] = getattr(this_module, plugin)()
@@ -211,7 +207,7 @@ class Plugins(object):
         self.load()
         pass_status = True
         for cls in self.classes:
-            this_method = getattr(self.classes[cls], 'batch')
+            this_method = self.classes[cls].batch
             # We try to call the plugin's `before()` method.
             # If the method explicitly raises an ElodiePluginError we'll fail the import
             #  by setting pass_status to False.
@@ -238,7 +234,7 @@ class Plugins(object):
         self.load()
         pass_status = True
         for cls in self.classes:
-            this_method = getattr(self.classes[cls], 'before')
+            this_method = self.classes[cls].before
             # We try to call the plugin's `before()` method.
             # If the method explicitly raises an ElodiePluginError we'll fail the import
             #  by setting pass_status to False.

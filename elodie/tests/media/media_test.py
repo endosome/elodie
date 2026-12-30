@@ -2,12 +2,7 @@
 import os
 import sys
 
-import hashlib
-import random
-import re
 import shutil
-import string
-import tempfile
 import time
 import unittest.mock as mock
 from datetime import datetime
@@ -70,7 +65,7 @@ def test_get_original_name():
 
     origin = '%s/%s' % (folder, 'with-original-name.jpg')
     file = helper.get_file('with-original-name.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     media = Media.get_class_by_file(origin, [Photo])
@@ -83,7 +78,7 @@ def test_get_original_name_invalid_file():
 
     origin = '%s/%s' % (folder, 'invalid.jpg')
     file = helper.get_file('invalid.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     media = Media.get_class_by_file(origin, [Photo])
@@ -96,7 +91,7 @@ def test_set_original_name_when_exists():
 
     origin = '%s/%s' % (folder, 'with-original-name.jpg')
     file = helper.get_file('with-original-name.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     media = Media.get_class_by_file(origin, [Photo])
@@ -109,7 +104,7 @@ def test_set_original_name_when_does_not_exist():
 
     origin = '%s/%s' % (folder, 'plain.jpg')
     file = helper.get_file('plain.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     media = Media.get_class_by_file(origin, [Photo])
@@ -126,7 +121,7 @@ def test_set_original_name_with_arg():
 
     origin = '%s/%s' % (folder, 'plain.jpg')
     file = helper.get_file('plain.jpg')
-    
+
     shutil.copyfile(file, origin)
 
     new_name = helper.random_string(15)
@@ -189,7 +184,7 @@ def test_set_description():
     shutil.copyfile(helper.get_file('plain.jpg'), origin)
 
     media = Media.get_class_by_file(origin, [Photo])
-    original_metadata = media.get_metadata()
+    media.get_metadata()
 
     status = media.set_description('My photo description')
 
@@ -210,7 +205,7 @@ def test_set_description_non_ascii():
     shutil.copyfile(helper.get_file('plain.jpg'), origin)
 
     media = Media.get_class_by_file(origin, [Photo])
-    unicode_description = u'形声字 / 形聲字 description'
+    unicode_description = '形声字 / 形聲字 description'
 
     status = media.set_description(unicode_description)
 
@@ -231,7 +226,7 @@ def test_set_description_with_none():
     shutil.copyfile(helper.get_file('plain.jpg'), origin)
 
     media = Media.get_class_by_file(origin, [Photo])
-    
+
     status = media.set_description(None)
 
     shutil.rmtree(folder)
@@ -263,7 +258,7 @@ def test_set_rating():
     shutil.copyfile(helper.get_file('no-exif.jpg'), origin)
 
     media = Media.get_class_by_file(origin, [Photo])
-    original_metadata = media.get_metadata()
+    media.get_metadata()
 
     status = media.set_rating(3)
 
@@ -285,7 +280,7 @@ def test_set_rating_remove_with_empty_string():
 
     media = Media.get_class_by_file(origin, [Photo])
     original_metadata = media.get_metadata()
-    
+
     # Verify it has a rating first
     assert original_metadata['rating'] == 5, original_metadata['rating']
 

@@ -13,7 +13,7 @@ from elodie.tests.elodie_test import elodie_path
 
 pytest.importorskip('google_auth_oauthlib')
 
-from elodie.plugins.googlephotos.googlephotos import GooglePhotos  # noqa: E402
+from elodie.plugins.googlephotos.googlephotos import GooglePhotos
 
 
 @pytest.fixture

@@ -7,9 +7,7 @@ from os import path
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-import urllib.request
 import urllib.parse
-import urllib.error
 
 from elodie.config import load_config
 from elodie import constants
@@ -132,7 +130,6 @@ def decimal_to_dms(decimal):
     decimal_abs = abs(decimal)
     minutes, seconds = divmod(decimal_abs*3600, 60)
     degrees, minutes = divmod(minutes, 60)
-    degrees = degrees
     sign = 1 if decimal >= 0 else -1
     return (degrees, minutes, seconds, sign)
 
@@ -162,7 +159,7 @@ def is_exiftool_available():
     global __EXIFTOOL_AVAILABLE__
     if __EXIFTOOL_AVAILABLE__ is not None:
         return __EXIFTOOL_AVAILABLE__
-    
+
     try:
         et = ExifTool()
         # Test if geolocation database is available by doing a simple lookup
@@ -170,7 +167,7 @@ def is_exiftool_available():
         __EXIFTOOL_AVAILABLE__ = result and len(result) > 0 and 'ExifTool:GeolocationCity' in result[0]
     except Exception:
         __EXIFTOOL_AVAILABLE__ = False
-    
+
     return __EXIFTOOL_AVAILABLE__
 
 
@@ -178,7 +175,7 @@ def exiftool_coordinates_by_name(name):
     """Look up coordinates for a location name using ExifTool's geolocation API."""
     if not is_exiftool_available():
         return None
-    
+
     names = [name]
     # ExifTool knows Nevada but not NV. A name which is found as it is comes
     #  first, i.e. the CA of "Toronto, CA" is Canada.
@@ -214,7 +211,7 @@ def _exiftool_geolocation(name, *options):
     """
     try:
         output = ExifTool().execute(
-            b'-j', *options, b'-api', f'geolocation={name}'.encode('utf-8'))
+            b'-j', *options, b'-api', f'geolocation={name}'.encode())
         # Nothing is printed if it is not found
         result = json.loads(output) if output.strip() else []
     except Exception as e:
@@ -229,37 +226,37 @@ def exiftool_place_name(lat, lon):
     """Look up place name for coordinates using ExifTool's geolocation API."""
     if not is_exiftool_available():
         return None
-    
+
     try:
         et = ExifTool()
         # Use ExifTool's reverse geolocation API
-        result = et.execute_json(b"-api", f"geolocation={lat},{lon}".encode('utf-8'))
+        result = et.execute_json(b"-api", f"geolocation={lat},{lon}".encode())
         if result and len(result) > 0:
             data = result[0]
             location_data = {}
-            
+
             # Build location data following the priority: City, Region, Subregion, Country
             if 'ExifTool:GeolocationCity' in data and data['ExifTool:GeolocationCity'].strip():
                 location_data['city'] = data['ExifTool:GeolocationCity']
                 if 'default' not in location_data:
                     location_data['default'] = data['ExifTool:GeolocationCity']
-            
+
             if 'ExifTool:GeolocationRegion' in data and data['ExifTool:GeolocationRegion'].strip():
                 location_data['state'] = data['ExifTool:GeolocationRegion']
                 if 'default' not in location_data:
                     location_data['default'] = data['ExifTool:GeolocationRegion']
-            
+
             if 'ExifTool:GeolocationCountry' in data and data['ExifTool:GeolocationCountry'].strip():
                 location_data['country'] = data['ExifTool:GeolocationCountry']
                 if 'default' not in location_data:
                     location_data['default'] = data['ExifTool:GeolocationCountry']
-            
+
             if location_data:
                 return location_data
-                
+
     except Exception as e:
         log.error(f"ExifTool place name lookup failed: {e}")
-    
+
     return None
 
 
@@ -328,7 +325,7 @@ def place_name(lat, lon):
             return cached_place_name
 
     lookup_place_name = {}
-    
+
     # Use MapQuest if key is available, otherwise use ExifTool
     key = get_key()
     if key is not None:
@@ -515,7 +512,7 @@ def parse_result(result):
 
 def parse_result_address(result):
     # We want to store the city, state and country
-    # The only way determined to identify an unfound address is 
+    # The only way determined to identify an unfound address is
     #   that none of the indicies were found
     if( 'results' not in result or
         len(result['results']) == 0 or
@@ -546,7 +543,6 @@ def parse_result_address(result):
             # If it's a type then check if it corresponds to one we are intereated in
             #   and store the index by parsing the key
             key_prefix = key[:-4]
-            key_index = key[-5:-4]
             if(locations[key].lower() in types and
                     locations.get(key_prefix)):
                 addresses[locations[key].lower()] = locations[key_prefix]
@@ -566,6 +562,6 @@ def parse_result_latlon(result):
         ):
         return None
 
-    latLng = result['results'][0]['locations'][0]['latLng'];
+    latLng = result['results'][0]['locations'][0]['latLng']
 
     return {'lat': latLng['lat'], 'lon': latLng['lng']}

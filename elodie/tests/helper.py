@@ -14,7 +14,6 @@ import urllib.request
 from datetime import datetime
 from datetime import timedelta
 
-from elodie.compatability import _rename
 from elodie.external.pyexiftool import ExifTool
 from elodie.dependencies import get_exiftool
 from elodie import constants
@@ -83,7 +82,7 @@ def get_asset(name):
                         break
                     f.write(chunk)
         except Exception as e:
-            raise AssetError('Could not download test asset {} from {}: {}'.format(name, url, e))
+            raise AssetError('Could not download test asset {} from {}: {}'.format(name, url, e)) from e
 
         downloaded_checksum = checksum(temporary_path)
         if downloaded_checksum != asset['sha256']:
@@ -174,7 +173,7 @@ def populate_folder(number_of_files, include_invalid=False):
     os.makedirs(folder)
     working_folders.append(folder)
 
-    for x in range(0, number_of_files):
+    for x in range(number_of_files):
         ext = 'jpg' if x % 2 == 0 else 'txt'
         fname = '%s/%s.%s' % (folder, x, ext)
         with open(fname, 'a'):
@@ -317,7 +316,7 @@ def time_zone(name):
 
 def time_convert(s_time):
     if is_windows():
-        return time.gmtime((time.mktime(s_time)))
+        return time.gmtime(time.mktime(s_time))
     else:
         return s_time
 
@@ -337,21 +336,17 @@ def reset_dbs():
     """ Back up hash_db and location_db """
     # This is no longer needed. See gh-322
     # https://github.com/jmathai/elodie/issues/322
-    pass
 
 def restore_dbs():
     """ Restore back ups of hash_db and location_db """
     # This is no longer needed. See gh-322
     # https://github.com/jmathai/elodie/issues/322
-    pass
 
 
 def setup_module():
     exiftool_addedargs = [
-            u'-config',
-            u'"{}"'.format(constants.exiftool_config)
+            '-config',
+            '"{}"'.format(constants.exiftool_config)
         ]
     ExifTool(executable_=get_exiftool(), addedargs=exiftool_addedargs).start()
 
-def teardown_module():
-    ExifTool().terminate

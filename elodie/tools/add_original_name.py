@@ -4,19 +4,17 @@ import re
 import sys
 
 from elodie import constants
-from elodie import geolocation
-from elodie import log
 from elodie.compatability import _decode
 from elodie.dependencies import get_exiftool
 from elodie.external.pyexiftool import ExifTool
 from elodie.filesystem import FileSystem
-from elodie.localstorage import Db
-from elodie.media.base import Base, get_all_subclasses
+from elodie.media.base import get_all_subclasses
 from elodie.media.media import Media
-from elodie.media.text import Text
-from elodie.media.audio import Audio
-from elodie.media.photo import Photo
-from elodie.media.video import Video
+# Not used here, but get_all_subclasses() only finds imported classes
+from elodie.media.text import Text  # noqa: F401
+from elodie.media.audio import Audio  # noqa: F401
+from elodie.media.photo import Photo  # noqa: F401
+from elodie.media.video import Video  # noqa: F401
 from elodie.result import Result
 
 def main(argv):
@@ -70,7 +68,7 @@ def parse_original_name_from_media(metadata):
     if title:
         normalized_title = re.sub(r'\W+', '-', title.lower())
         trimmed_base_name = trimmed_base_name.replace(
-            '-{}'.format(normalized_title), 
+            '-{}'.format(normalized_title),
             ''
         )
 

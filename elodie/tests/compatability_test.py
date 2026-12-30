@@ -14,7 +14,7 @@ from elodie.compatability import _copyfile, _decode, _move, _rename
 def test_decode_returns_str():
     # i.e. paths given as bytes by the command line on some systems
     assert _decode('/tmp/café.jpg') == '/tmp/café.jpg'
-    assert _decode('/tmp/café.jpg'.encode('utf-8'), 'utf-8') == '/tmp/café.jpg'
+    assert _decode('/tmp/café.jpg'.encode(), 'utf-8') == '/tmp/café.jpg'
 
 def test_copyfile_and_rename(tmp_path):
     source = tmp_path / 'a.jpg'

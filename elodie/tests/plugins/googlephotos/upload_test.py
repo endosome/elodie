@@ -11,8 +11,8 @@ import helper
 
 pytest.importorskip('google_auth_oauthlib')
 
-from elodie import constants  # noqa: E402
-from elodie.plugins.googlephotos import googlephotos  # noqa: E402
+from elodie import constants
+from elodie.plugins.googlephotos import googlephotos
 
 PHOTO = helper.get_file('plain.jpg')
 
@@ -109,8 +109,10 @@ def test_the_login_is_saved_for_the_user_only_and_used_again(tmp_path):
         assert plugin.session.headers['X-Goog-Upload-Protocol'] == 'raw'
 
 
-def test_a_failed_login(tmp_path):
+def test_a_failed_login(tmp_path, capsys):
     plugin = googlephotos.GooglePhotos()
     plugin.auth_file, plugin.secrets_file = str(tmp_path / 'auth.json'), str(tmp_path / 'none.json')
     plugin.set_session()
     assert plugin.session is None and not os.path.exists(plugin.auth_file)
+    # The user has to know why nothing is uploaded
+    assert 'Could not log in' in capsys.readouterr().out

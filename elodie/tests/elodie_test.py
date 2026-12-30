@@ -29,7 +29,6 @@ from elodie.media.media import Media
 from elodie.media.photo import Photo
 from elodie.media.text import Text
 from elodie.media.video import Video
-from elodie.plugins.plugins import Plugins
 from elodie.plugins.googlephotos.googlephotos import GooglePhotos
 from elodie.external.pyexiftool import ExifTool
 
@@ -103,7 +102,7 @@ def test_import_file_path_utf8_encoded_ascii_checkmark():
     temporary_folder, folder = helper.create_working_folder()
     temporary_folder_destination, folder_destination = helper.create_working_folder()
 
-    origin = str(folder)+u'/unicode\u2713filename.txt'
+    origin = str(folder)+'/unicode\u2713filename.txt'
     # encode the unicode string to ascii
     origin = origin.encode('utf-8')
 
@@ -116,13 +115,13 @@ def test_import_file_path_utf8_encoded_ascii_checkmark():
     shutil.rmtree(folder)
     shutil.rmtree(folder_destination)
 
-    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham',u'2016-04-07_11-15-26-unicode\u2713filename-sample-title.txt')) in dest_path, dest_path
+    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham','2016-04-07_11-15-26-unicode\u2713filename-sample-title.txt')) in dest_path, dest_path
 
 def test_import_file_path_unicode_checkmark():
     temporary_folder, folder = helper.create_working_folder()
     temporary_folder_destination, folder_destination = helper.create_working_folder()
 
-    origin = str(folder)+u'/unicode\u2713filename.txt'
+    origin = str(folder)+'/unicode\u2713filename.txt'
 
     shutil.copyfile(helper.get_file('valid.txt'), origin)
 
@@ -133,13 +132,13 @@ def test_import_file_path_unicode_checkmark():
     shutil.rmtree(folder)
     shutil.rmtree(folder_destination)
 
-    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham',u'2016-04-07_11-15-26-unicode\u2713filename-sample-title.txt')) in dest_path, dest_path
+    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham','2016-04-07_11-15-26-unicode\u2713filename-sample-title.txt')) in dest_path, dest_path
 
 def test_import_file_path_utf8_encoded_ascii_latin_nbsp():
     temporary_folder, folder = helper.create_working_folder()
     temporary_folder_destination, folder_destination = helper.create_working_folder()
 
-    origin = str(folder)+u'/unicode'+chr(160)+u'filename.txt'
+    origin = str(folder)+'/unicode'+chr(160)+'filename.txt'
     # encode the unicode string to ascii
     origin = origin.encode('utf-8')
 
@@ -152,13 +151,13 @@ def test_import_file_path_utf8_encoded_ascii_latin_nbsp():
     shutil.rmtree(folder)
     shutil.rmtree(folder_destination)
 
-    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham',u'2016-04-07_11-15-26-unicode\xa0filename-sample-title.txt')) in dest_path, dest_path
+    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham','2016-04-07_11-15-26-unicode\xa0filename-sample-title.txt')) in dest_path, dest_path
 
 def test_import_file_path_unicode_latin_nbsp():
     temporary_folder, folder = helper.create_working_folder()
     temporary_folder_destination, folder_destination = helper.create_working_folder()
 
-    origin = str(folder)+u'/unicode'+chr(160)+u'filename.txt'
+    origin = str(folder)+'/unicode'+chr(160)+'filename.txt'
 
     shutil.copyfile(helper.get_file('valid.txt'), origin)
 
@@ -169,8 +168,8 @@ def test_import_file_path_unicode_latin_nbsp():
     shutil.rmtree(folder)
     shutil.rmtree(folder_destination)
 
-    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham',u'2016-04-07_11-15-26-unicode\xa0filename-sample-title.txt')) in dest_path, dest_path
-    
+    assert helper.path_tz_fix(os.path.join('2016-04-Apr','Rainham','2016-04-07_11-15-26-unicode\xa0filename-sample-title.txt')) in dest_path, dest_path
+
 def test_import_file_allow_duplicate_false():
     temporary_folder, folder = helper.create_working_folder()
     temporary_folder_destination, folder_destination = helper.create_working_folder()
@@ -748,7 +747,7 @@ def test_update_title_twice(file_name, media_class):
 @pytest.mark.parametrize('first_title,first_in_name', [
     ('Hello, World!', 'hello,-world!'),
     ("Mom's Day", "mom's-day"),
-    (u'Zażółć gęślą', u'zażółć-gęślą'),
+    ('Zażółć gęślą', 'zażółć-gęślą'),
 ])
 def test_update_title_twice_with_punctuation(first_title, first_in_name, file_name):
     # The old title is taken out of the name the way get_file_name() put it
@@ -1477,11 +1476,11 @@ def test_update_location_with_exiftool_fallback():
     metadata = photo.get_metadata()
 
     helper.reset_dbs()
-    
+
     # Mock MapQuest key as None to force ExifTool usage
     with mock.patch('elodie.geolocation.get_key', return_value=None):
         status = elodie.update_location(photo, origin, 'Sunnyvale, California')
-    
+
     helper.restore_dbs()
 
     photo_processed = Photo(origin)
@@ -1601,9 +1600,9 @@ def test_update_with_directory_passed_in():
 
     helper.reset_dbs()
     runner = CliRunner()
-    result = runner.invoke(elodie._import, ['--destination', folder_destination, folder])
+    runner.invoke(elodie._import, ['--destination', folder_destination, folder])
     runner2 = CliRunner()
-    result = runner2.invoke(elodie._update, ['--album', 'test', folder_destination])
+    runner2.invoke(elodie._update, ['--album', 'test', folder_destination])
     helper.restore_dbs()
 
     updated_file_path = "{}/2016-04-Apr/test/2016-04-07_11-15-26-valid-sample-title.txt".format(folder_destination)
@@ -1745,7 +1744,7 @@ def test_cli_batch_plugin_googlephotos(mock_get_config_file):
     sample_metadata_2 = Photo(final_file_path_2).get_metadata()
     gp = GooglePhotos()
     gp.after('', '', final_file_path_1, sample_metadata_1)
-    gp.after('', '', final_file_path_2, sample_metadata_1)
+    gp.after('', '', final_file_path_2, sample_metadata_2)
 
     runner = CliRunner()
     result = runner.invoke(elodie._batch)
@@ -1884,7 +1883,7 @@ def _library_files(folder):
         for filename in filenames
     )
 
-class _Config(object):
+class _Config:
     """Use a config.ini with this content."""
     def __init__(self, name, content):
         self.path = os.path.join(gettempdir(), 'config.ini-%s' % name)
@@ -2270,7 +2269,7 @@ def test_import_live_photo_send_to_trash(mock_send2trash):
     # The photo is trashed before its video
     assert trashed.index('IMG_1234.HEIC') < trashed.index('IMG_1234.MOV'), trashed
     assert [os.path.splitext(f)[1] for f in library] == ['.aae', '.heic', '.mov'], library
-    assert len(set(os.path.splitext(f)[0] for f in library)) == 1, library
+    assert len({os.path.splitext(f)[0] for f in library}) == 1, library
 
 def test_import_live_photo_video_next_to_photo_imported_before():
     temporary_folder, folder = helper.create_working_folder()

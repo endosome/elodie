@@ -38,18 +38,18 @@ def pytest_configure(config):
 def setup_exiftool():
     """Start ExifTool once for the entire test session."""
     exiftool_addedargs = [
-        u'-config',
-        u'"{}"'.format(constants.exiftool_config)
+        '-config',
+        '"{}"'.format(constants.exiftool_config)
     ]
     exiftool = ExifTool(executable_=get_exiftool(), addedargs=exiftool_addedargs)
     exiftool.start()
-    
+
     yield
-    
+
     # Stop ExifTool after all tests complete
     try:
         exiftool.terminate()
-    except:
+    except Exception:
         pass
 
 @pytest.fixture(scope="function", autouse=True)
@@ -81,7 +81,7 @@ def setup_test_environment():
     # Create a temporary directory to use for the application directory while running tests
     temporary_application_directory = tempfile.mkdtemp('-elodie-tests')
     os.environ['ELODIE_APPLICATION_DIRECTORY'] = temporary_application_directory
-    
+
     # Copy config.ini-sample over to the test application directory
     temporary_config_file_sample = '{}/config.ini-sample'.format(
         os.path.dirname(os.path.dirname(test_directory))
@@ -91,11 +91,11 @@ def setup_test_environment():
         temporary_config_file_sample,
         temporary_config_file,
     )
-    
+
     # Read the sample config file and store contents to be replaced
-    with open(temporary_config_file_sample, 'r') as f:
+    with open(temporary_config_file_sample) as f:
         config_contents = f.read()
-    
+
     # Set the mapquest key in the temporary config file and write it to the temporary application directory
     # Check if MAPQUEST_KEY environment variable is set
     if 'MAPQUEST_KEY' in os.environ:
@@ -103,10 +103,10 @@ def setup_test_environment():
     else:
         # If not set, tests that require it will fail with a clear message
         config_contents = config_contents.replace('your-api-key-goes-here', 'test-key-not-set')
-    
+
     with open(temporary_config_file, 'w+') as f:
         f.write(config_contents)
-    
+
     # Yield control to tests
     yield
 

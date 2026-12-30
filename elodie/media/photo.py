@@ -31,7 +31,7 @@ class Photo(Media):
                   'tiff', 'webp', 'x3f')
 
     def __init__(self, source=None):
-        super(Photo, self).__init__(source)
+        super().__init__(source)
 
         # We only want to parse EXIF once so we store it here
         self.exif = None
@@ -49,7 +49,7 @@ class Photo(Media):
             return None
 
         source = self.source
-        seconds_since_epoch = min(os.path.getmtime(source), os.path.getctime(source))  # noqa
+        seconds_since_epoch = min(os.path.getmtime(source), os.path.getctime(source))
 
         date_taken = self.get_exif_date_taken()[0]
         if date_taken is not None:
@@ -93,7 +93,7 @@ class Photo(Media):
         for key in self.exif_map['date_taken']:
             try:
                 if(key in exif):
-                    if(re.match(r'\d{4}(-|:)\d{2}(-|:)\d{2}', exif[key]) is not None):  # noqa
+                    if(re.match(r'\d{4}(-|:)\d{2}(-|:)\d{2}', exif[key]) is not None):
                         dt, tm = exif[key].split(' ')
                         dt_list = compile(r'-|:').split(dt)
                         dt_list = dt_list + compile(r'-|:').split(tm)

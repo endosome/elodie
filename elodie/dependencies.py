@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 
 #: Error to print when exiftool can't be found.
-EXIFTOOL_ERROR = u"""
+EXIFTOOL_ERROR = """
 It looks like you don't have exiftool installed, which Elodie requires.
 Please take a look at the installation steps in the readme:
 
@@ -24,7 +24,7 @@ https://github.com/jmathai/elodie#install-everything-you-need
 MINIMUM_EXIFTOOL_VERSION = '13.49'
 
 #: Error to print when exiftool is too old.
-EXIFTOOL_VERSION_ERROR = u"""
+EXIFTOOL_VERSION_ERROR = """
 Elodie requires exiftool {minimum} or higher, but {path} is version {version}.
 Older versions write HEIC Motion Photos which Google Photos can't display.
 Please update it, see the installation steps in the readme:

@@ -2,7 +2,6 @@
 
 import os
 import sys
-import unittest
 
 
 from unittest.mock import patch
@@ -10,7 +9,6 @@ from tempfile import gettempdir
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))))
 
-from elodie import constants
 from elodie.config import load_config, load_plugin_config
 
 @patch('elodie.config.get_config_file', return_value='%s/config.ini-singleton-success' % gettempdir())

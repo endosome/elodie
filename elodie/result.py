@@ -1,7 +1,7 @@
 from tabulate import tabulate
 
 
-class Result(object):
+class Result:
 
     def __init__(self):
         self.records = []

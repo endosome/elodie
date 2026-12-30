@@ -52,10 +52,9 @@ MEDIA_CLASSES = (Photo, Video)
 
 class ImmichError(Exception):
     """A request to Immich failed."""
-    pass
 
 
-class ImmichApiClient(object):
+class ImmichApiClient:
     """Client for the parts of the Immich API this plugin uses.
 
     Failed requests are retried when Immich is busy (HTTP 429) or temporarily
@@ -97,7 +96,7 @@ class ImmichApiClient(object):
             except (requests.ConnectionError, requests.Timeout) as e:
                 if last_attempt:
                     raise ImmichError('{} {} failed: {}'.format(
-                        method, endpoint, e))
+                        method, endpoint, e)) from e
                 delay = self.backoff * 2 ** attempt
             else:
                 if response.status_code < 400:
@@ -120,7 +119,7 @@ class ImmichApiClient(object):
             return response.json()
         except ValueError:
             # i.e. the web app of Immich which answers with HTML
-            raise self._not_the_api(method, endpoint)
+            raise self._not_the_api(method, endpoint) from None
 
     def _not_the_api(self, method, endpoint):
         return ImmichError(
@@ -393,8 +392,7 @@ class ImmichApiClient(object):
                 payload['cursor'] = cursor
             assets = self._request(
                 'POST', '/search/metadata', json=payload)['assets']
-            for item in assets['items']:
-                yield item
+            yield from assets['items']
             cursor = assets.get('nextCursor')
             if not cursor:
                 return
@@ -499,7 +497,7 @@ class Immich(PluginBase):
     )
 
     def __init__(self):
-        super(Immich, self).__init__()
+        super().__init__()
         config = self.config_for_plugin
         self.api_url = config.get('api_url')
         self.api_key = config.get('api_key')
@@ -683,7 +681,7 @@ class Immich(PluginBase):
         :returns: the lock file, closing it releases the lock, or None if
             another sync has the lock
         """
-        lock_file = open(self.db.db_file + '.lock', 'a')
+        lock_file = open(self.db.db_file + '.lock', 'a', encoding='utf-8')
         try:
             if os.name == 'nt':
                 import msvcrt
@@ -709,7 +707,7 @@ class Immich(PluginBase):
                          'again'.format(self.db.db_file, corrupt_file))
             if not constants.dry_run:
                 os.replace(self.db.db_file, corrupt_file)
-                with open(self.db.db_file, 'w') as f:
+                with open(self.db.db_file, 'w', encoding='utf-8') as f:
                     f.write('{}')
             return {}
 
@@ -731,9 +729,9 @@ def get_album_names(album):
     """
     if not album:
         return []
-    return sorted(set(
+    return sorted({
         name.strip() for name in str(album).split(ALBUM_SEPARATOR)
-        if name.strip()))
+        if name.strip()})
 
 
 #: The baseline has no value for a field, i.e. an entry written before the
@@ -873,7 +871,7 @@ def file_signature(path):
     return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
-class Sync(object):
+class Sync:
     """One run of the sync of the Immich plugin."""
 
     def __init__(self, plugin):
@@ -1126,7 +1124,7 @@ class Sync(object):
             }
         current = manifest_module.merge(
             self.manifest, people if people is not None else
-            {n: a for n, a in self.manifest['people'].items()}, albums)
+            dict(self.manifest['people'].items()), albums)
         manifest_module.save(self.plugin.elodie_library_path, current)
 
     def check_pending_moves(self, assets):

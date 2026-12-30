@@ -125,7 +125,7 @@ def _sync_directory(directory):
         os.close(handle)
 
 
-class Db(object):
+class Db:
 
     """A class for interacting with the JSON files created by Elodie.
 
@@ -149,7 +149,7 @@ class Db(object):
                                   ('location', constants.location_db(), [])):
             existed = os.path.isfile(path)
             if not existed:
-                with open(path, 'a'):
+                with open(path, 'a', encoding='utf-8'):
                     os.utime(path, None)
             data, restored[name] = self._load(path, empty, restore=existed)
             setattr(self, name + '_db', data)
@@ -229,7 +229,7 @@ class Db(object):
         """
         directory = constants.application_directory()
         create_application_directory()
-        lock_file = open(os.path.join(directory, 'elodie.lock'), 'a')
+        lock_file = open(os.path.join(directory, 'elodie.lock'), 'a', encoding='utf-8')
         try:
             locked = _try_lock(lock_file)
             if locked is False:
@@ -272,7 +272,7 @@ class Db(object):
             read
         """
         try:
-            with open(path, 'r') as f:
+            with open(path, encoding='utf-8') as f:
                 content = f.read()
         except OSError:
             return False
@@ -331,7 +331,7 @@ class Db(object):
             dir=os.path.dirname(path), prefix=os.path.basename(path) + '.',
             suffix='.tmp')
         try:
-            with os.fdopen(handle, 'w') as f:
+            with os.fdopen(handle, 'w', encoding='utf-8') as f:
                 json.dump(data, f)
                 if durable:
                     f.flush()
@@ -476,7 +476,7 @@ class Db(object):
         for _, position in index[first:last]:
             data = self.location_db[position]
             # As threshold is quite small use simple math
-            # From http://stackoverflow.com/questions/15736995/how-can-i-quickly-estimate-the-distance-between-two-latitude-longitude-points  # noqa
+            # From http://stackoverflow.com/questions/15736995/how-can-i-quickly-estimate-the-distance-between-two-latitude-longitude-points
             # convert decimal degrees to radians
 
             lon1, lat1, lon2, lat2 = list(map(
@@ -531,8 +531,7 @@ class Db(object):
 
         :returns tuple(string)
         """
-        for checksum, path in self.hash_db.items():
-            yield (checksum, path)
+        yield from self.hash_db.items()
 
     def reset_hash_db(self):
         self.replace_hash_db({})

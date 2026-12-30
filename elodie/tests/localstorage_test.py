@@ -630,6 +630,8 @@ def test_periodic_write_does_not_depend_on_the_time_of_the_computer():
 def _backup_path():
     return constants.hash_db() + '.bak'
 
+# A slow write, i.e. of a busy CI runner, postpones the next one
+@mock.patch('elodie.localstorage.WRITE_IS_SLOW', 60)
 @mock.patch('elodie.localstorage.WRITE_EVERY_CHANGES', 1)
 def test_periodic_write_keeps_the_last_durable_version_as_backup():
     db = Db()

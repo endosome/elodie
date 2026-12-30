@@ -2873,6 +2873,8 @@ def test_hard_kill_keeps_the_files_of_the_periodic_writes_in_the_hash_db():
     script = (
         'import runpy, sys, time, elodie.filesystem as f, elodie.localstorage as l\n'
         'l.WRITE_EVERY_CHANGES = 2\n'
+        # A slow write, i.e. of a busy CI runner, postpones the next one
+        'l.WRITE_IS_SLOW = 60\n'
         'process_file = f.FileSystem.process_file\n'
         'def blocking(self, _file, *a, **k):\n'
         '    if _file.endswith("c.jpg"):\n'

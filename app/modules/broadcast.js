@@ -1,6 +1,8 @@
 var exports = module.exports = {};
 var path = require('path');
-var exec = require('child_process').exec,
+// execFile() runs elodie without a shell: a name or album like $(command) is
+//  only text.
+var execFile = require('child_process').execFile,
     config = require('./config.js');
 
 // The main process listens for events from the web renderer.
@@ -24,11 +26,11 @@ exports.importPhotos = function(event, args) {
   args['source'] = args['source'].normalize();
   args['destination'] = args['destination'].normalize();
 
-  update_command = path.normalize(__dirname + '/../../dist/elodie/elodie') + ' import --source="' + args['source'] +  '" --destination="' + args['destination'] + '"';
-  //update_command = __dirname + '/../../elodie.py import --source="' + args['source'] +  '" --destination="' + args['destination'] + '"';
-  
-  console.log(update_command);
-  exec(update_command, function(error, stdout, stderr) {
+  var elodie_path = path.normalize(__dirname + '/../../dist/elodie/elodie'),
+      update_args = ['import', '--source=' + args['source'], '--destination=' + args['destination']];
+
+  console.log(elodie_path, update_args);
+  execFile(elodie_path, update_args, function(error, stdout, stderr) {
     console.log('out ' + stdout);
     console.log('err ' + stderr);
     /*params['error'] = error
@@ -73,26 +75,25 @@ exports.updatePhotos = function(event, args) {
     return files
   }
   files = normalize(args['files'])
-  elodie_path = path.normalize(__dirname + '/../../dist/elodie/elodie');
-  update_command = elodie_path +' update'
-  //update_command = __dirname + '/../../elodie.py update'
+  var elodie_path = path.normalize(__dirname + '/../../dist/elodie/elodie'),
+      update_args = ['update'];
   if(args['location'].length > 0) {
-    update_command += ' --location="' + args['location'] + '"';
+    update_args.push('--location=' + args['location']);
   }
   if(args['album'].length > 0) {
-    update_command += ' --album="' + args['album'] + '"';
+    update_args.push('--album=' + args['album']);
   }
   if(args['datetime'].length > 0) {
-    update_command += ' --time="' + args['datetime'] + '"';
+    update_args.push('--time=' + args['datetime']);
   }
   if(args['title'].length > 0) {
-    update_command += ' --title="' + args['title'] + '"';
+    update_args.push('--title=' + args['title']);
   }
 
-  update_command += ' "' + files.join('" "') + '"'
-  
-  console.log(update_command)
-  exec(update_command, function(error, stdout, stderr) {
+  update_args = update_args.concat(['--'], files);
+
+  console.log(elodie_path, update_args)
+  execFile(elodie_path, update_args, function(error, stdout, stderr) {
     console.log('out ' + stdout)
     console.log('err ' + stderr)
     params['error'] = error

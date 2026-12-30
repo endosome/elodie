@@ -1010,14 +1010,15 @@ class FileSystem:
             # The checksums of the file, i.e. of the source it was imported
             #  from to find duplicates, belong to its new path.
             db.move_hashes(_file, dest_path)
-        db.add_hash(checksum, dest_path)
-        if not constants.dry_run:
-            # The metadata written to the file changed its content, its
-            #  checksum is used to verify it.
-            if content_checksum is None:
+        if content_checksum is None:
+            # The ones of a prepared copy were added with it
+            db.add_hash(checksum, dest_path)
+            if not constants.dry_run:
+                # The metadata written to the file changed its content, its
+                #  checksum is used to verify it.
                 content_checksum = db.checksum(dest_path)
-            if content_checksum != checksum:
-                db.add_hash(content_checksum, dest_path)
+                if content_checksum != checksum:
+                    db.add_hash(content_checksum, dest_path)
         db.update_hash_db(periodically=True)
 
         # Run `after()` for every loaded plugin and if any of them raise an exception
@@ -1454,6 +1455,7 @@ class FileSystem:
     def place_prepared_copy(self, prepared, media, source, dest_path):
         """Move the copy of a file which was written ahead (see
         elodie.prefetch) to its place, if it is what would be written now.
+        Its checksums are added to the hash db.
 
         :returns: str the checksum of the copy, None if it was not used
         """
@@ -1470,8 +1472,26 @@ class FileSystem:
             # i.e. a folder of the library on another disk
             log.info('Could not use the prepared copy of %s: %s' % (source, e))
             return None
+        except KeyboardInterrupt:
+            # The copy can be at its place already
+            if not os.path.exists(prepared.copy_path):
+                self.add_hashes_of_copy(prepared, dest_path)
+            raise
+        # Now and not when the import of the file is finished: when it is
+        #  stopped before (i.e. Ctrl-C), the next import would not know the
+        #  copy and make another one.
+        self.add_hashes_of_copy(prepared, dest_path)
         prepared.copy_path = None
         return prepared.copy_checksum
+
+    @staticmethod
+    def add_hashes_of_copy(prepared, dest_path):
+        """The checksum of the source finds duplicates, the one of the copy
+        verifies it."""
+        db = Db.shared()
+        db.add_hash(prepared.checksum, dest_path)
+        if prepared.copy_checksum != prepared.checksum:
+            db.add_hash(prepared.copy_checksum, dest_path)
 
     def write_metadata_to_copy(self, media, source, dest_path, checksum):
         """Write changes to the metadata of the source file which were

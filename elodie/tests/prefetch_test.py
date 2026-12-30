@@ -359,6 +359,34 @@ def test_a_stopped_import_leaves_no_process_and_can_be_repeated(tmp_path, name):
         assert len(list((tmp_path / 'library').rglob('*.jpg'))) == 60
 
 
+@pytest.mark.parametrize('moment', ['place', 'set_utime_from_metadata', 'process_sidecars'])
+def test_a_photo_which_is_in_the_library_when_the_import_is_stopped_is_known(tmp_path, moment):
+    # Otherwise the next import copies it again
+    (tmp_path / 'source').mkdir()
+    _photos(tmp_path / 'source', 10)
+    name = '_file_operation' if moment == 'place' else moment
+    original = getattr(elodie.FILESYSTEM, name)
+    calls = []
+
+    def stopped(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if moment != 'place' or args[0] == 'place':
+            calls.append(args)
+            if len(calls) == 4:
+                raise KeyboardInterrupt()
+        return result
+    with mock.patch.object(elodie.FILESYSTEM, name, side_effect=stopped):
+        _import(tmp_path / 'source', tmp_path / 'library')
+    copies = {str(p) for p in (tmp_path / 'library').rglob('*.jpg')}
+    assert len(calls) == 4 and len(copies) == 4
+    # Of the source and of the copy, which has its original name in it
+    assert sorted(dict(Db.shared().all()).values()) == sorted(list(copies) * 2)
+
+    result = _import(tmp_path / 'source', tmp_path / 'library')
+    assert result.exit_code == 0, result.output
+    assert len(list((tmp_path / 'library').rglob('*.jpg'))) == 10
+
+
 def test_few_files_need_no_threads(tmp_path, monkeypatch):
     monkeypatch.setattr(prefetch, 'MINIMUM_FILES', 8)
     (tmp_path / 'source').mkdir()

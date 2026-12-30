@@ -184,6 +184,10 @@ class Library(object):
     def add(self, asset, relative):
         shutil.copyfile(helper.get_file(asset), self.path(relative, True))
 
+    def add_asset(self, asset, relative):
+        # It is not in git and downloaded if no other test did it before
+        shutil.copyfile(helper.get_asset(asset), self.path(relative, True))
+
     def run(self, *args, **kwargs):
         result = CliRunner().invoke(elodie.main, args)
         Db.reset_shared()
@@ -328,8 +332,8 @@ def test_scan_goes_on_and_skips_what_a_log_knows(library, tmp_path):
 
 
 def test_live_photo_video_gets_the_albums_of_its_photo(library):
-    library.add('live-photo-apple-iphone-15.heic', 'Rome/IMG_1.HEIC')
-    library.add('live-photo-apple-iphone-15.mov', 'Rome/IMG_1.MOV')
+    library.add_asset('live-photo-apple-iphone-15.heic', 'Rome/IMG_1.HEIC')
+    library.add_asset('live-photo-apple-iphone-15.mov', 'Rome/IMG_1.MOV')
     library.prepare()
     # Only the video is known, i.e. its photo was not found again
     records = [json.loads(line) for line in open(library.inventory)]

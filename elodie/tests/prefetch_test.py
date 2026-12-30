@@ -184,7 +184,6 @@ def test_a_plugin_which_changes_the_source_before_it_is_copied(tmp_path):
     def before(self, path, destination):
         with open(path, 'ab') as f:
             f.write(b'changed')
-        return True
     with mock.patch.object(elodie.FILESYSTEM.plugins.__class__, 'run_all_before', before):
         _import(tmp_path / 'source', tmp_path / 'library')
 

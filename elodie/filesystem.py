@@ -931,7 +931,7 @@ class FileSystem:
         # Run `before()` for every loaded plugin and if any of them raise an exception
         #  then we skip importing the file and log a message.
         plugins_run_before_status = self.plugins.run_all_before(_file, destination)
-        if(not plugins_run_before_status):
+        if(plugins_run_before_status is False):
             log.warn('At least one plugin pre-run failed for %s' % _file)
             return
 
@@ -1024,7 +1024,7 @@ class FileSystem:
         #  then we skip importing the file and log a message.
         plugins_run_after_status = self.plugins.run_all_after(
             _file, destination, dest_path, metadata, updated=move is True)
-        if(not plugins_run_after_status):
+        if(plugins_run_after_status is False):
             log.warn('At least one plugin pre-run failed for %s' % _file)
             return
 

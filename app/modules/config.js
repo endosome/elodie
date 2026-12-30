@@ -12,6 +12,19 @@ var fs = require('fs'),
     hasConfig,
     setConfig;
 
+// Only the line of the key is changed, the other settings stay. The value is
+//  returned by a function since $ has a meaning in a replacement text.
+function setKey(contents, key) {
+  var line = 'key=' + key;
+  if(/^key=.*$/m.test(contents)) {
+    return contents.replace(/^key=.*$/m, function() { return line; });
+  }
+  if(/^\[MapQuest\]/m.test(contents)) {
+    return contents.replace(/^\[MapQuest\]/m, function(section) { return section + '\n' + line; });
+  }
+  return contents + (contents === '' || /\n$/.test(contents) ? '' : '\n') + '[MapQuest]\n' + line + '\n';
+}
+
 exports.hasConfig = function() {
   console.log(defaultConfigFile);
   console.log(configFile);
@@ -28,7 +41,7 @@ exports.writeConfig = function(params) {
     }
 
     console.log(contents);
-    contents = contents.replace(/key=[\s\S]+$/,'key='+params['mapQuestKey']);
+    contents = setKey(contents, params['mapQuestKey']);
     fs.writeFileSync(configFile, contents);
     return true;
   } catch(e) {

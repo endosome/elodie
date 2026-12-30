@@ -171,3 +171,13 @@ def test_undecodable_and_other_names_together(tmp_path):
     _generate_db(library)
     found = dict(Db.shared().all())
     assert {key: found.get(key) for key in expected} == expected
+
+
+@pytest.mark.skipif(helper.is_windows(), reason='Windows does not allow such names')
+def test_a_name_with_a_line_break_does_not_hide_the_others(tmp_path):
+    library = tmp_path / 'library'
+    path = _copy('plain.jpg', library, 'b.jpg')
+    ExifTool().execute(b'-overwrite_original', b'-%s=%064d' % (KEY.encode(), 1), os.fsencode(path))
+    _copy('plain.jpg', library, 'a\n-ver.jpg')
+    _generate_db(library)
+    assert dict(Db.shared().all()).get('%064d' % 1) == path

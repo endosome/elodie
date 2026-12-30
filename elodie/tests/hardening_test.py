@@ -17,8 +17,11 @@ from click.testing import CliRunner
 
 import helper
 from elodie import geolocation, localstorage
+from elodie.auto_albums import AutoAlbumsConfig
 from elodie.external.pyexiftool import ExifTool, file_argument, has_line_break, output_argument
 from elodie.localstorage import Db
+from elodie.media.base import get_all_subclasses
+from elodie.media.media import Media
 from elodie.media.photo import Photo
 from elodie.tests.elodie_test import elodie, elodie_path
 
@@ -350,7 +353,6 @@ def test_exiftool_output_which_is_not_utf_8_is_read_once():
 
 
 def test_a_text_file_is_imported_with_automatic_albums(tmp_path):
-    from elodie.auto_albums import AutoAlbumsConfig
     with mock.patch.object(elodie, 'get_auto_albums_config', return_value=AutoAlbumsConfig()):
         result = _import(helper.get_file('valid.txt'), tmp_path / 'library')
     assert 'Success                        1' in result.output, result.output
@@ -431,3 +433,35 @@ def test_an_error_is_not_forgotten_when_the_last_file_was_imported(tmp_path):
 def test_a_place_exiftool_does_not_know(output):
     with mock.patch.object(ExifTool, 'execute_json', return_value=output):
         assert geolocation.exiftool_coordinates_by_name('Nowhere, NV') is None
+
+
+@pytest.mark.parametrize('count', [1, 10])
+def test_import_gives_a_screenshot_its_album(tmp_path, count):
+    # One file is read by the main thread, ten of them by the others
+    (tmp_path / 'source').mkdir()
+    for i in range(count):
+        with open(helper.get_file('photo.png'), 'rb') as f:
+            (tmp_path / 'source' / ('Screenshot_%d.png' % i)).write_bytes(f.read() + b'%d' % i)
+    shutil.copy(helper.get_file('plain.jpg'), str(tmp_path / 'source' / 'holiday.jpg'))
+    with mock.patch.object(elodie, 'get_auto_albums_config', return_value=AutoAlbumsConfig()):
+        result = _import(tmp_path / 'source', tmp_path / 'library')
+    assert result.exit_code == 0, result.output
+    albums = {p.name.split('-')[-1]: Media.get_class_by_file(str(p), get_all_subclasses()).get_album()
+              for p in (tmp_path / 'library').rglob('*.*')}
+    assert albums.pop('holiday.jpg') is None
+    assert len(albums) == count and set(albums.values()) == {'Screenshots'}
+
+
+@not_on_windows
+def test_files_and_links_in_and_outside_of_a_folder(tmp_path):
+    library, other = tmp_path / 'library', tmp_path / 'other'
+    for folder in (library, other):
+        folder.mkdir()
+        (folder / 'a.jpg').write_bytes(b'')
+    # A link is where the file is, those of one folder can differ
+    (library / 'to_library.jpg').symlink_to(library / 'a.jpg')
+    (library / 'to_other.jpg').symlink_to(other / 'a.jpg')
+    (other / 'to_library.jpg').symlink_to(library / 'a.jpg')
+    files = [str(p) for folder in (library, other) for p in sorted(folder.iterdir())]
+    assert list(elodie.not_in_directory(files, str(library))) == [
+        str(library / 'to_other.jpg'), str(other / 'a.jpg')]

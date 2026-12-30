@@ -25,9 +25,9 @@ class Killed(BaseException):
 
 @pytest.fixture(autouse=True)
 def threads(monkeypatch):
-    monkeypatch.setattr(prefetch, 'MINIMUM_FILES', 1)
-    monkeypatch.setattr(prefetch, 'FILES_PER_WORKER', 1)
-    monkeypatch.setenv('ELODIE_WORKERS', '2')
+    # Fewer files than an import without --trash prepares ahead
+    monkeypatch.setattr(prefetch, 'MINIMUM_FILES', 8)
+    monkeypatch.delenv('ELODIE_WORKERS', raising=False)
     yield
     workers.workers = None
 

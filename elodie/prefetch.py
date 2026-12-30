@@ -111,17 +111,19 @@ class Prefetcher:
     :param FileSystem filesystem:
     :param str destination: Folder of the library.
     :param bool allow_duplicates: Also copy files which are in the library.
+    :param int minimum_files: Prepare them from this number of files on,
+        MINIMUM_FILES by default.
     """
 
     def __init__(self, files, prepare_media, filesystem, destination,
-                 allow_duplicates=False):
+                 allow_duplicates=False, minimum_files=None):
         self.files = files
         self.prepare_media = prepare_media
         self.filesystem = filesystem
         self.destination = destination
         self.allow_duplicates = allow_duplicates
         self.workers = 0
-        if len(files) >= MINIMUM_FILES:
+        if len(files) >= (minimum_files or MINIMUM_FILES):
             self.workers = min(workers.count(),
                                max(1, len(files) // FILES_PER_WORKER))
         self.executor = None

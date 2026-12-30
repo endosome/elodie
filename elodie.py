@@ -689,7 +689,10 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
             files,
             lambda path: prepare_media(
                 path, album_from_folder, location, time),
-            FILESYSTEM, destination, allow_duplicates) as prefetcher:
+            FILESYSTEM, destination, allow_duplicates,
+            # Also a few files: when the import is killed, the next one knows
+            #  the prepared copies and does not import the files twice
+            minimum_files=1 if trash else None) as prefetcher:
         for position, current_file in enumerate(files):
             if os.path.abspath(current_file) in FILESYSTEM.live_photo_videos:
                 # Imported with its photo, reported then

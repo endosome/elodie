@@ -14,7 +14,7 @@ import re
 
 # load modules
 from elodie import dates
-from elodie.external.pyexiftool import ExifTool
+from elodie.external.pyexiftool import ExifTool, file_argument
 from elodie.media.base import Base
 
 class Media(Base):
@@ -443,7 +443,8 @@ class Media(Base):
         if not self.is_valid():
             return None, []
         data = ExifTool().execute_json(
-            '-struct', '-XMP-mwg-rs:RegionInfo', self.source)[0]
+            '-struct', '-XMP-mwg-rs:RegionInfo',
+            file_argument(self.source))[0]
         info = data.get('XMP:RegionInfo')
         if not isinstance(info, dict):
             return None, []

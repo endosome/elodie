@@ -22,7 +22,7 @@ import stat
 import time
 
 from elodie import dates
-from elodie.external.pyexiftool import ExifTool
+from elodie.external.pyexiftool import ExifTool, file_argument
 
 #: Largest sidecar which is read, Immich writes a few hundred bytes.
 MAX_SIDECAR_SIZE = 64 * 1024
@@ -161,7 +161,7 @@ def read_sidecar(path, owner_uid):
     """
     check_sidecar(path, owner_uid)
     try:
-        data = ExifTool().execute_json('-a', path)[0]
+        data = ExifTool().execute_json('-a', file_argument(path))[0]
     except Exception as e:
         raise InboxRejected('cannot be parsed: {}'.format(e))
     foreign = sorted(key for key in data

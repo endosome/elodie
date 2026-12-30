@@ -146,14 +146,37 @@ def escape_value(value):
     return value
 
 
+def has_line_break(value):
+    if isinstance(value, bytes):
+        return b'\n' in value or b'\r' in value
+    return '\n' in value or '\r' in value
+
+
 def check_file_name(filename):
-    """A file name with a line break would be sent as two arguments."""
-    if isinstance(filename, bytes):
-        has_break = b'\n' in filename or b'\r' in filename
-    else:
-        has_break = '\n' in filename or '\r' in filename
-    if has_break:
+    """A file name with a line break would be sent as two arguments, the
+    second one could be any option of ExifTool, i.e. -if which runs code.
+    """
+    if has_line_break(filename):
         raise ValueError('A file name must not contain a line break')
+
+
+def file_argument(filename):
+    """The argument for a file, which ExifTool takes for nothing else.
+
+    ExifTool reads its arguments one per line: a relative name which starts
+    with - is an option, one with # is a comment and leading spaces are
+    removed.
+
+    :param filename: str or bytes
+    :returns: bytes
+    :raises ValueError: if it contains a line break
+    """
+    filename = fsencode(filename)
+    if not os.path.isabs(filename):
+        # Not abspath(), a/../b is another file if a is a link
+        filename = os.path.join(os.getcwdb(), filename)
+    check_file_name(filename)
+    return filename
 
 
 #string helper
@@ -367,6 +390,12 @@ class ExifTool(object, metaclass=Singleton):
         """
         if not self.running:
             raise ValueError("ExifTool instance not running.")
+        # A line break starts another argument, i.e. one of a file name:
+        #  -if and other options run code
+        for param in params:
+            if has_line_break(param):
+                raise ValueError(
+                    'An argument of ExifTool must not contain a line break')
         command = b"\n".join(params + (b"-execute\n",))
         try:
             self._process.stdin.write(command)
@@ -443,7 +472,7 @@ class ExifTool(object, metaclass=Singleton):
         The return value will have the format described in the
         documentation of :py:meth:`execute_json()`.
         """
-        return self.execute_json(*filenames)
+        return self.execute_json(*[file_argument(f) for f in filenames])
 
     def get_metadata(self, filename):
         """Return meta-data for a single file.
@@ -451,7 +480,7 @@ class ExifTool(object, metaclass=Singleton):
         The returned dictionary has the format described in the
         documentation of :py:meth:`execute_json()`.
         """
-        return self.execute_json(filename)[0]
+        return self.get_metadata_batch([filename])[0]
 
     def get_tags_batch(self, tags, filenames):
         """Return only specified tags for the given files.
@@ -473,7 +502,7 @@ class ExifTool(object, metaclass=Singleton):
             raise TypeError("The argument 'filenames' must be "
                             "an iterable of strings")
         params = ["-" + t for t in tags]
-        params.extend(filenames)
+        params.extend(file_argument(f) for f in filenames)
         return self.execute_json(*params)
 
     def get_tags(self, tags, filename):
@@ -547,10 +576,8 @@ class ExifTool(object, metaclass=Singleton):
             else:
                 params.append(u'-%s=%s' % (tag, escape_value(value)))
 
-        for filename in filenames:
-            check_file_name(filename)
-        params.extend(filenames)
         params_utf8 = [x.encode('utf-8') for x in params]
+        params_utf8.extend(file_argument(f) for f in filenames)
         return self.execute(*params_utf8)
 
     def set_tags(self, tags, filename):
@@ -600,9 +627,8 @@ class ExifTool(object, metaclass=Singleton):
                      for w in keywords]
 
         params.extend(kw_params)
-        for filename in filenames:
-            check_file_name(filename)
-        params.extend(filenames)
+        params = [fsencode(x) for x in params]
+        params.extend(file_argument(f) for f in filenames)
         logging.debug (params)
         return self.execute(*params)
     

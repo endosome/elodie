@@ -36,7 +36,7 @@ from elodie.media.video import Video
 from elodie.repair import is_unwritable, repair
 from elodie.plugins.plugins import Plugins
 from elodie.result import Result
-from elodie.external.pyexiftool import ExifTool
+from elodie.external.pyexiftool import ExifTool, has_line_break
 from elodie.dependencies import get_exiftool
 
 FILESYSTEM = FileSystem()
@@ -83,6 +83,16 @@ def apply_auto_albums(media, path, config):
     return plan
 
 
+def can_be_given_to_exiftool(media, path):
+    """ExifTool reads its arguments one per line, a name with a line break
+    could contain any option (some of them run code)."""
+    if isinstance(media, Media) and has_line_break(path):
+        log.error('Skipping %r, the name of the file or of its folder '
+                  'contains a line break. Rename it.' % path)
+        return False
+    return True
+
+
 def import_file(_file, destination, album_from_folder, trash,
                 allow_duplicates, location=None, time=None, dest_path=None,
                 media=None):
@@ -117,6 +127,8 @@ def import_file(_file, destination, album_from_folder, trash,
     if not media:
         log.warn('Not a supported file (%s)' % _file)
         log.all('{"source":"%s", "error_msg":"Not a supported file"}' % _file)
+        return
+    if not can_be_given_to_exiftool(media, _file):
         return
 
     # Changes to the metadata are written to the copy of the file and not
@@ -688,6 +700,8 @@ def update_file(current_file, album, location, time, title, dest_path=None,
         log.warn('Not a supported file (%s)' % current_file)
         log.all('{"source":"%s", "error_msg":"Not a supported file"}' %
                 current_file)
+        return False
+    if not can_be_given_to_exiftool(media, current_file):
         return False
 
     live_photo_video = video_media = None

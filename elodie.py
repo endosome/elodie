@@ -6,6 +6,7 @@ import shutil
 import functools
 import signal
 import sys
+import time as clock
 import traceback
 from datetime import datetime
 
@@ -43,6 +44,9 @@ from elodie.prefetch import Prefetcher
 from elodie.dependencies import get_exiftool
 
 FILESYSTEM = FileSystem()
+
+#: Name of the edited picture of an iPhone's photo, IMG_E1234.HEIC
+EDITED_PICTURE = re.compile(r'IMG_E(\d+)\.[^.]+$', re.IGNORECASE)
 
 
 def with_database_lock(command):
@@ -125,12 +129,50 @@ def prepare_media(_file, album_from_folder=False, location=None, time=None,
     # The rules of [AutoAlbums] add their album to the albums of the file
     apply_auto_albums(media, _file, get_auto_albums_config())
 
+    take_metadata_of_original(media, _file)
+
     # Apply location and time updates if provided
     if location and not update_location(media, _file, location):
         return None
     if time and not update_time(media, _file, time):
         return None
     return media
+
+
+def take_metadata_of_original(media, _file):
+    """Give an edited picture of an iPhone (IMG_E1234.HEIC) which has no date
+    the date and the location of its original (IMG_1234.HEIC) in the same
+    folder. The pictures of some edits, i.e. a drawing or a Live Photo set to
+    Bounce, have no metadata: they got the date of the file, which is the one
+    of the edit in the time zone of the computer.
+    """
+    directory, name = os.path.split(_file)
+    match = EDITED_PICTURE.match(name)
+    if (match is None or not isinstance(media, Photo) or
+            not media.is_valid() or
+            media.get_exif_date_taken()[0] is not None):
+        return
+    original_name = 'img_' + match.group(1)
+    try:
+        names = sorted(os.listdir(directory or '.'))
+    except OSError:
+        return
+    for other in names:
+        if os.path.splitext(other)[0].lower() != original_name:
+            continue
+        original = Media.get_class_by_file(
+            os.path.join(directory, other), get_all_subclasses())
+        if not isinstance(original, Photo) or not original.is_valid():
+            continue
+        date_taken = original.get_exif_date_taken()[0]
+        if date_taken is None:
+            continue
+        media.set_date_taken(datetime(*date_taken[:6]))
+        position = [original.get_coordinate(t)
+                    for t in ('latitude', 'longitude')]
+        if None not in position and media.get_coordinate('latitude') is None:
+            media.set_location(*position)
+        return
 
 
 def can_be_given_to_exiftool(media, path):
@@ -211,7 +253,10 @@ def _import_file(_file, destination, album_from_folder, trash,
 
     dest_path = FILESYSTEM.process_file(
         _file, destination, media, allowDuplicate=allow_duplicates,
-        move=False, dest_path=dest_path, prepared=prepared)
+        move=False, dest_path=dest_path, prepared=prepared,
+        # The name of its photo can be taken by the video of an earlier edit
+        find_free_path=dest_path is not None,
+        live_photo_video=live_photo_video)
     if dest_path:
         log.all('%s -> %s' % (_file, dest_path))
     skipped_as_duplicate = FILESYSTEM.skipped_as_duplicate
@@ -242,7 +287,67 @@ def _import_file(_file, destination, album_from_folder, trash,
     return dest_path or None
 
 
+class DelayedTrash:
+    """Moves the files of an import to the trash after their checksums are
+    written to the disk, to use with ``with``.
+
+    Otherwise a crash or a power cut leaves files which are not in the source
+    anymore and which elodie does not know: they are imported again when they
+    are given to it again, and programs which ask the hash db wait for them.
+    Writing a large hash db takes a second, so it is done for the files of
+    some seconds together.
+    """
+    #: Seconds between two writes
+    interval = 30
+    #: The one of the import which runs
+    current = None
+
+    def __init__(self):
+        self.files = []
+        self.last = clock.monotonic()
+        self.has_errors = False
+
+    def __enter__(self):
+        DelayedTrash.current = self
+        return self
+
+    def __exit__(self, *_):
+        # Also when the import is stopped, i.e. with Ctrl-C
+        DelayedTrash.current = None
+        self.empty()
+
+    def empty_when_due(self):
+        if clock.monotonic() - self.last >= self.interval:
+            self.empty()
+
+    def empty(self):
+        files, self.files = self.files, []
+        if files and not Db.flush_shared():
+            log.error('Not moving %d files to the trash, their checksums '
+                      'could not be written' % len(files))
+            self.has_errors = True
+        else:
+            for arguments in files:
+                try:
+                    move_to_trash_now(*arguments)
+                except Exception as e:
+                    report_exception(arguments[0], e)
+                    self.has_errors = True
+        self.last = clock.monotonic()
+
+
 def move_to_trash(_file, dest_path, imported_sidecars):
+    """Move an imported file and its sidecars to the trash, during an import
+    after their checksums are written. See move_to_trash_now().
+    """
+    if DelayedTrash.current is not None and not constants.dry_run:
+        DelayedTrash.current.files.append(
+            (_file, dest_path, imported_sidecars))
+    else:
+        move_to_trash_now(_file, dest_path, imported_sidecars)
+
+
+def move_to_trash_now(_file, dest_path, imported_sidecars):
     """Move an imported file and the sidecars which were imported with it
     to the trash.
 
@@ -386,11 +491,14 @@ def get_imported_path(_file):
 def sort_photos_first(files):
     """Sort files with the videos last, so the video of a Live Photo is
     handled with its photo. gh-474
+    Edited pictures go first, so their originals are still there. See
+    take_metadata_of_original().
     """
     video_extensions = FILESYSTEM.live_photo_video_extensions
     return sorted(
         files,
         key=lambda f: (os.path.splitext(f)[1][1:].lower() in video_extensions,
+                       EDITED_PICTURE.match(os.path.basename(f)) is None,
                        f)
     )
 
@@ -577,7 +685,7 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
     imported = []
     reset_live_photo_videos()
     files = sort_photos_first(files)
-    with Prefetcher(
+    with DelayedTrash() as delayed_trash, Prefetcher(
             files,
             lambda path: prepare_media(
                 path, album_from_folder, location, time),
@@ -606,6 +714,8 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
             result.append((current_file, status))
             has_errors = has_errors or status is False
             has_errors = report_live_photo_videos(result) or has_errors
+            delayed_trash.empty_when_due()
+    has_errors = has_errors or delayed_trash.has_errors
 
     if report and not dry_run:
         with open(report, 'w', encoding='utf-8',

@@ -850,7 +850,8 @@ class FileSystem:
         return checksum
 
     def get_destination_path(self, _file, destination, metadata,
-                             checksum=None):
+                             checksum=None, live_photo_video=None,
+                             copy_checksum=None):
         """Get the path of a file in the library.
 
         A different file with the same name, i.e. a photo of another camera
@@ -863,6 +864,10 @@ class FileSystem:
         :param str destination: Folder of the library.
         :param dict metadata: Metadata of the file.
         :param str checksum: Checksum of the file, to find its copy.
+        :param str live_photo_video: Video of the Live Photo. It gets the
+            name of the photo, so the name must be free for both.
+        :param str copy_checksum: Checksum of the copy which was prepared,
+            see get_free_path().
         :returns: str or None if the path would be outside of the library
         """
         dest_path = os.path.normpath(os.path.join(
@@ -878,20 +883,54 @@ class FileSystem:
                 _file, dest_path, destination))
             return None
 
+        return self.get_free_path(
+            _file, dest_path, checksum, live_photo_video, copy_checksum)
+
+    def get_free_path(self, _file, dest_path, checksum=None,
+                      live_photo_video=None, copy_checksum=None):
+        """dest_path or, when a different file has it, the path with -1, -2,
+        ... added to the name.
+
+        :param str copy_checksum: Checksum of the copy which was prepared. A
+            file with it is the copy of an import which was killed before
+            its checksums were written, not another photo.
+        :returns: str
+        """
         # Its copy has metadata written to it, i.e. its original name
         imported_path = Db.shared().get_hash(checksum) if checksum else None
+
+        def is_taken(candidate):
+            if (os.path.exists(candidate) and
+                    not self.is_same_file(_file, candidate) and
+                    not (imported_path and
+                         self.is_same_file(imported_path, candidate)) and
+                    not filecmp.cmp(_file, candidate, shallow=False) and
+                    not (copy_checksum and
+                         Db.shared().checksum(candidate) == copy_checksum)):
+                return True
+            return (live_photo_video is not None and
+                    self.has_video_of_other_live_photo(
+                        candidate, live_photo_video))
 
         base, extension = os.path.splitext(dest_path)
         candidate = dest_path
         count = 0
-        while (os.path.exists(candidate) and
-                not self.is_same_file(_file, candidate) and
-                not (imported_path and
-                     self.is_same_file(imported_path, candidate)) and
-                not filecmp.cmp(_file, candidate, shallow=False)):
+        while is_taken(candidate):
             count += 1
             candidate = '%s-%d%s' % (base, count, extension)
         return candidate
+
+    def has_video_of_other_live_photo(self, photo_dest_path, video_path):
+        """Whether the place of a Live Photo's video next to its photo has
+        the video of another one, i.e. of an earlier edit of the photo: each
+        edit has a new content identifier.
+        """
+        existing = self.get_live_photo_video_path(photo_dest_path, video_path)
+        if (not os.path.exists(existing) or
+                filecmp.cmp(video_path, existing, shallow=False)):
+            return False
+        return (self.get_content_identifier(self.get_video(existing)) !=
+                self.get_content_identifier(self.get_video(video_path)))
 
     def process_file(self, _file, destination, media, **kwargs):
         self.skipped_as_duplicate = False
@@ -939,14 +978,20 @@ class FileSystem:
             # The path is given, i.e. for the video of a Live Photo which
             #  follows its photo. A different file there is not replaced.
             dest_path = os.path.normpath(kwargs['dest_path'])
-            if (os.path.exists(dest_path) and
+            if kwargs.get('find_free_path'):
+                dest_path = self.get_free_path(
+                    _file, dest_path, checksum,
+                    copy_checksum=prepared.copy_checksum if prepared else None)
+            elif (os.path.exists(dest_path) and
                     not self.is_same_file(_file, dest_path) and
                     not filecmp.cmp(_file, dest_path, shallow=False)):
                 print('%s was not imported since a different file exists at %s' % (_file, dest_path))
                 return
         else:
             dest_path = self.get_destination_path(
-                _file, destination, metadata, checksum)
+                _file, destination, metadata, checksum,
+                kwargs.get('live_photo_video'),
+                prepared.copy_checksum if prepared else None)
             if dest_path is None:
                 return
         dest_directory = os.path.dirname(dest_path)

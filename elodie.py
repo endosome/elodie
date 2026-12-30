@@ -906,7 +906,8 @@ def update_media(media, current_file, destination, album, location, time,
         return None
     if time and not update_time(media, current_file, time):
         return None
-    if album and not media.set_album(album):
+    # An empty album or title is removed
+    if album is not None and not media.set_album(album):
         log.error('Failed to update album of %s' % current_file)
         return None
 
@@ -919,7 +920,7 @@ def update_media(media, current_file, destination, album, location, time,
     # Since FileSystem.get_file_name() relies on base_name it will properly
     #  rename the file by updating the title instead of appending it.
     remove_old_title_from_name = False
-    if title:
+    if title is not None:
         # We call get_metadata() to cache it before making any changes
         metadata = media.get_metadata()
         original_title = metadata['title']
@@ -1010,6 +1011,9 @@ def report_live_photo_videos(result):
               help=('Update the image time. Time should be in '
                     'YYYY-mm-dd hh:ii:ss or YYYY-mm-dd format.'))
 @click.option('--title', help='Update the image title.')
+@click.option('--remove', multiple=True,
+              type=click.Choice(['album', 'title']),
+              help='Remove the album or the title, can be used twice.')
 @click.option('--debug', default=False, is_flag=True,
               help='Show more verbose debug output.')
 @click.option('--dry-run', default=False, is_flag=True,
@@ -1017,14 +1021,23 @@ def report_live_photo_videos(result):
 @click.argument('paths', nargs=-1,
                 required=True)
 @with_database_lock
-def _update(album, location, time, title, paths, debug, dry_run):
+def _update(album, location, time, title, remove, paths, debug, dry_run):
     """Update a file's EXIF. Automatically modifies the file's location and file name accordingly.
     """
     constants.debug = debug
     constants.dry_run = dry_run
-    if not (album or location or time or title):
+    if not (album or location or time or title or remove):
         raise click.UsageError(
-            'Nothing to update, use --album, --location, --time or --title.')
+            'Nothing to update, use --album, --location, --time, --title or '
+            '--remove.')
+    for name, value in (('album', album), ('title', title)):
+        if value and name in remove:
+            raise click.UsageError(
+                'Use --%s or --remove %s, not both.' % (name, name))
+    # An empty --album does not remove it: it can be a mistake, i.e. a
+    #  variable of a script which is not set. gh-142
+    album = '' if 'album' in remove else album or None
+    title = '' if 'title' in remove else title or None
 
     has_errors = False
     result = Result()

@@ -228,10 +228,14 @@ Options:
   --time TEXT      Update the image time. Time should be in YYYY-mm-dd
                    hh:ii:ss or YYYY-mm-dd format.
   --title TEXT     Update the image title.
+  --remove [album|title]
+                   Remove the album or the title, can be used twice.
   --debug          Show more verbose debug output.
   --dry-run        Show what would be done without making any changes.
   --help           Show this message and exit.
 ```
+
+`--remove album` moves the photo to the folder it has without an album, `--remove title` takes the title out of its name.
 
 #### (Re)Generate checksum database
 

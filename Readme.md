@@ -448,6 +448,8 @@ capitalization=upper
 # -> 2012-05-MAR-12-59-30-DSC_1234-MY-ALBUM.JPG
 ```
 
+`%f` in a date is the fraction of the second in microseconds, i.e. `date=%Y-%m-%d_%H-%M-%S-%f` keeps the photos of a burst in order: `2015-12-05_00-59-26-840000-img_1.jpg`. It is `000000` if the camera did not store it, like for videos.
+
 #### Which date and time are used
 
 Files are named and put in folders by the time they were taken, the same on every computer:

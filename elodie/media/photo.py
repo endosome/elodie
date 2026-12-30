@@ -51,6 +51,41 @@ class Photo(Media):
         source = self.source
         seconds_since_epoch = min(os.path.getmtime(source), os.path.getctime(source))  # noqa
 
+        date_taken = self.get_exif_date_taken()[0]
+        if date_taken is not None:
+            return date_taken
+
+        if(seconds_since_epoch == 0):
+            return None
+
+        return dates.local_time(seconds_since_epoch)
+
+    #: The tag with the fraction of the second of each date
+    subsecond_keys = {
+        'EXIF:DateTimeOriginal': 'EXIF:SubSecTimeOriginal',
+        'EXIF:CreateDate': 'EXIF:SubSecTimeDigitized',
+        'EXIF:ModifyDate': 'EXIF:SubSecTime',
+    }
+
+    def get_microsecond(self):
+        if not self.is_valid():
+            return 0
+        key = self.get_exif_date_taken()[1]
+        value = (self.get_exiftool_attributes() or {}).get(
+            self.subsecond_keys.get(key))
+        # Digits after the decimal point, ExifTool returns numbers without a
+        #  leading zero as int: 5 is half a second
+        digits = str(value).strip()
+        if not re.match('[0-9]+$', digits):
+            return 0
+        return int(digits[:6].ljust(6, '0'))
+
+    def get_exif_date_taken(self):
+        """The date taken which is stored in the photo.
+
+        :returns: tuple of the time object and the tag it is from, both None
+            if there is none
+        """
         exif = self.get_exiftool_attributes() or {}
 
         # EXIF DateTimeOriginal and EXIF DateTime are both stored
@@ -63,15 +98,12 @@ class Photo(Media):
                         dt_list = compile(r'-|:').split(dt)
                         dt_list = dt_list + compile(r'-|:').split(tm)
                         dt_list = map(int, dt_list)
-                        return dates.wall_clock(datetime(*dt_list))
+                        return dates.wall_clock(datetime(*dt_list)), key
             except Exception as e:
                 # i.e. 0000:00:00 00:00:00, the next key is used
                 log.info('Invalid date in %s: %s' % (key, e))
 
-        if(seconds_since_epoch == 0):
-            return None
-
-        return dates.local_time(seconds_since_epoch)
+        return None, None
 
     def is_valid(self):
         """Check the file extension against valid file extensions.

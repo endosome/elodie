@@ -42,6 +42,14 @@ class Base(object):
         :returns: dict
         """
 
+    def get_microsecond(self):
+        """The fraction of the second of the date taken, which is a
+        struct_time and has none. gh-363
+
+        :returns: int, 0 if it is not known
+        """
+        return 0
+
     def get_album(self):
         """Base method for getting an album
 
@@ -100,6 +108,7 @@ class Base(object):
 
         self.metadata = {
             'date_taken': self.get_date_taken(),
+            'microsecond': self.get_microsecond(),
             'camera_make': self.get_camera_make(),
             'camera_model': self.get_camera_model(),
             'latitude': self.get_coordinate('latitude'),

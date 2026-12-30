@@ -279,6 +279,18 @@ class FileSystem(object):
         return (self.original_name_from_base_name(metadata) +
                 os.path.splitext(_file)[1])
 
+    def format_date(self, mask, metadata):
+        """The date taken in the format of strftime(). %f is the
+        microsecond as in the documentation of Python, time.strftime() does
+        not know it. gh-363"""
+        mask = re.sub(
+            '%(.)',
+            # %% is matched as well, %%f is the text %f
+            lambda match: ('%06d' % (metadata.get('microsecond') or 0)
+                           if match.group(1) == 'f' else match.group(0)),
+            mask)
+        return time.strftime(mask, metadata['date_taken'])
+
     def get_file_name(self, metadata):
         """Generate file name for a photo or video using its metadata.
 
@@ -314,7 +326,7 @@ class FileSystem(object):
             for this_part in parts:
                 part, mask = this_part
                 if part in ('date', 'day', 'month', 'year'):
-                    this_value = time.strftime(mask, metadata['date_taken'])
+                    this_value = self.format_date(mask, metadata)
                     break
                 elif part in ('location', 'city', 'state', 'country'):
                     place_name = geolocation.place_name(
@@ -668,9 +680,9 @@ class FileSystem(object):
             date_mask = ''
             if 'date' in config_directory:
                 date_mask = config_directory['date']
-            return time.strftime(date_mask, metadata['date_taken'])
+            return self.format_date(date_mask, metadata)
         elif part in ('day', 'month', 'year'):
-            return time.strftime(mask, metadata['date_taken'])
+            return self.format_date(mask, metadata)
         elif part in ('location', 'city', 'state', 'country'):
             place_name = geolocation.place_name(
                 metadata['latitude'],

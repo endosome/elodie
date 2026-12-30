@@ -1,4 +1,4 @@
-"""Folders of files without a location. gh-245 gh-397"""
+"""Folders of files without a location and by extension. gh-245 gh-397 gh-271"""
 import os
 import time
 
@@ -15,7 +15,7 @@ def _folder(full_path, position=None, place=None, album=None, **directory):
     config = {'Directory': dict({'year': '%Y', 'month': '%m', 'location': '%city', 'city': '%city',
                                   'state': '%state', 'country': '%country', 'full_path': full_path}, **directory)}
     metadata = {
-        'date_taken': time.strptime('2015-12-05', '%Y-%m-%d'), 'album': album, 'camera_make': None,
+        'date_taken': time.strptime('2015-12-05', '%Y-%m-%d'), 'album': album, 'camera_make': None, 'extension': 'heic',
         'camera_model': None, 'latitude': position and position[0], 'longitude': position and position[1]}
     with mock.patch('elodie.filesystem.load_config', return_value=config), \
             mock.patch('elodie.filesystem.geolocation.place_name', side_effect=lambda lat, lon: (
@@ -57,3 +57,11 @@ def test_a_location_without_a_city_is_known():
 
 def test_the_album_is_a_fallback():
     assert _folder('%year/%location|%album', album='Trip') == '2015/Trip'
+
+
+@pytest.mark.parametrize('full_path, expected', [
+    ('%year/%extension', '2015/heic'), ('%year/%month - %extension', '2015/12 - heic'),
+    ('%album|%extension', 'heic'), ('%year/%custom', '2015/heic files')])
+def test_extension(full_path, expected):
+    # gh-271
+    assert _folder(full_path, custom='%extension files') == expected

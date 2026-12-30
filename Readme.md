@@ -413,6 +413,10 @@ I have camera make and model placeholders which can be used to include the camer
 * `%camera_make` the make of the camera which took the photo.
 * `%camera_model` the model of the camera which took the photo.
 
+There is a placeholder for the type of the file, i.e. to keep raw files and videos apart from the photos.
+
+* `%extension` the extension of the file in lower case, i.e. `full_path=%year/%extension` results in `2015/jpg` and `2015/mov`. The video of a Live Photo stays with its photo.
+
 I also have a few built-in location placeholders you can use. Use this to construct the `%location` you use in `full_path`.
 
 * `%city` the name of the city the photo was taken. Requires geolocation data in EXIF.

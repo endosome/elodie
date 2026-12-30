@@ -15,6 +15,7 @@ select = [
     "C4", "PIE", "PLE",
     "UP",                   # syntax of old Python versions
     "RUF100",               # noqa without a reason
+    "PLW1514",              # open() without encoding, which is not UTF-8 on Windows
 ]
 ignore = [
     "UP031", "UP032",  # % and format() are fine, a template can have both
@@ -23,6 +24,6 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # sys.path is set before the imports. Results are compared with == True since
 #  1 or a text would be wrong
-"elodie/tests/*" = ["E402", "E711", "E712"]
+"elodie/tests/*" = ["E402", "E711", "E712", "PLW1514"]
 # Raises exceptions on purpose, with an undefined name
 "elodie/plugins/runtimeerror/runtimeerror.py" = ["F821"]

@@ -86,7 +86,7 @@ class PluginDb:
 
 
     def get(self, key):
-        with open(self.db_file) as f:
+        with open(self.db_file, encoding='utf-8') as f:
             db = loads(f.read())
 
         if(key not in db):
@@ -99,7 +99,7 @@ class PluginDb:
             print(f"[DRY-RUN][{self.plugin_name}] Would save to database '{key}': {value}")
             return
 
-        with open(self.db_file) as f:
+        with open(self.db_file, encoding='utf-8') as f:
             data = f.read()
             db = loads(data)
 
@@ -107,7 +107,7 @@ class PluginDb:
         self._write(db)
 
     def get_all(self):
-        with open(self.db_file) as f:
+        with open(self.db_file, encoding='utf-8') as f:
             db = loads(f.read())
         return db
 
@@ -116,7 +116,7 @@ class PluginDb:
             print(f"[DRY-RUN][{self.plugin_name}] Would delete from plugin database: {key}")
             return
 
-        with open(self.db_file) as f:
+        with open(self.db_file, encoding='utf-8') as f:
             db = loads(f.read())
 
         # delete key without throwing an exception

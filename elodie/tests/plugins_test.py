@@ -319,6 +319,17 @@ plugins=Dummy
 
     assert results == {(False, 3): False, (True, 3): True, None: True}, results
 
+def test_plugin_db_does_not_depend_on_the_encoding_of_the_system():
+    # Windows has another one than UTF-8, i.e. cp1252
+    def open_on_windows(path, mode='r', encoding=None, **kwargs):
+        return open(path, mode, encoding=encoding or (None if 'b' in mode else 'cp1252'), **kwargs)
+
+    db = PluginDb('encoding')
+    with mock.patch('elodie.plugins.plugins.open', side_effect=open_on_windows, create=True):
+        db.set('/library/za\u017c\xf3\u0142\u0107.jpg', '\u5c71')
+        assert db.get('/library/za\u017c\xf3\u0142\u0107.jpg') == '\u5c71'
+        assert db.get_all() == {'/library/za\u017c\xf3\u0142\u0107.jpg': '\u5c71'}
+
 def test_plugin_db_is_not_corrupted_by_an_interrupted_write():
     # i.e. when a run is stopped with Ctrl-C while saving
     db = PluginDb('interrupted')

@@ -32,7 +32,7 @@ def path_of(library):
 def load(library):
     """The manifest of a library, empty if there is none or it is unusable."""
     try:
-        with open(path_of(library)) as f:
+        with open(path_of(library), encoding='utf-8') as f:
             data = json.load(f)
         if data.get('version') != VERSION:
             raise ValueError('version')
@@ -72,7 +72,7 @@ def save(library, manifest):
             'albums': manifest['albums']}
     handle, temporary = tempfile.mkstemp(dir=library, prefix='.manifest-')
     try:
-        with os.fdopen(handle, 'w') as f:
+        with os.fdopen(handle, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=1, sort_keys=True, ensure_ascii=False)
             f.write('\n')
             f.flush()

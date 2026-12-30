@@ -438,7 +438,7 @@ You can configure how Elodie names your files using placeholders. This works sim
 
 If you'd like to specify your own naming convention it's recommended you include something that's mostly unique like the time including seconds. You'll need to include a `[File]` section in your `config.ini` file with a name attribute. If a placeholder doesn't have a value then it plus any preceding characters which are not alphabetic are removed.
 
-By default the resulting filename is all lowercased. To change this behavior to uppercasing add capitalization=upper.
+By default the resulting filename is all lowercased. To change this behavior to uppercasing add capitalization=upper. With capitalization=keep the date, the original name and the title stay as they are, only the extension is lowercased.
 
 ```
 [File]
@@ -450,6 +450,11 @@ date=%Y-%m-%b-%H-%M-%S
 name=%date-%original_name-%album.%extension
 capitalization=upper
 # -> 2012-05-MAR-12-59-30-DSC_1234-MY-ALBUM.JPG
+
+date=%Y-%m-%dT%H-%M-%S
+name=%date-%original_name-%title.%extension
+capitalization=keep
+# -> 2012-05-01T12-59-30-DSC_1234-My-Title.jpg
 ```
 
 `%f` in a date is the fraction of the second in microseconds, i.e. `date=%Y-%m-%d_%H-%M-%S-%f` keeps the photos of a burst in order: `2015-12-05_00-59-26-840000-img_1.jpg`. It is `000000` if the camera did not store it, like for videos.

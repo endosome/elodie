@@ -242,8 +242,12 @@ class FileSystem(object):
     def capitalize_name(self, name):
         """A file name in the capitalization of [File] capitalization."""
         config = load_config()
-        if('File' in config and 'capitalization' in config['File'] and config['File']['capitalization'] == 'upper'):
+        capitalization = (config['File'].get('capitalization')
+                          if 'File' in config else None)
+        if capitalization == 'upper':
             return name.upper()
+        if capitalization == 'keep':
+            return name
         return name.lower()
 
     def original_name_from_base_name(self, metadata):

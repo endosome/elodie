@@ -67,6 +67,10 @@ def setup_test_environment():
         del load_config.config
     geolocation.__KEY__ = None
     geolocation.__PREFER_ENGLISH_NAMES__ = None
+    # Set by the options of a command and left like that, --dry-run of one test
+    #  kept the next one from writing its databases
+    from elodie import constants
+    constants.dry_run = False
     # The shared Db belongs to the application directory of one test
     from elodie.localstorage import Db
     Db._shared = None

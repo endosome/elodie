@@ -20,6 +20,7 @@ from elodie import repair
 from elodie.config import load_config
 from elodie.localstorage import Db
 from elodie.media.base import Base, get_all_subclasses, is_apple_double
+from elodie.media.media import Media
 from elodie.media.photo import Photo
 from elodie.media.video import Video
 from elodie.plugins.plugins import Plugins
@@ -933,7 +934,8 @@ class FileSystem(object):
             #  based on metadata.
             if not constants.dry_run:
                 if content_checksum is None:
-                    self.write_metadata_to_copy(media, _file, dest_path)
+                    self.write_metadata_to_copy(
+                        media, _file, dest_path, checksum)
                 self.set_utime_from_metadata(metadata, dest_path)
             else:
                 print(f"[DRY-RUN] Would set utime from metadata for: {dest_path}")
@@ -1355,7 +1357,29 @@ class FileSystem(object):
             imported.append(sidecar)
         return imported
 
-    def get_tags_of_copy(self, media, source):
+    def batch_tags_of_copy(self, media, copy, source, checksum):
+        """Collect the tags for the copy of a file: the deferred changes, its
+        original name and its checksum.
+
+        :param media: The media object of the source file.
+        :param copy: The media object of the copy.
+        :param str checksum: The one of the source file.
+        :returns: bool whether all changes were collected
+        """
+        copy.batch_writes()
+        complete = media.write_deferred(copy.source, copy)
+        copy.set_original_name(
+            self.recorded_original_name(media.get_metadata(), source))
+        # A copy which is not changed has the checksum itself. A checksum in
+        #  the source is replaced: it is the one of another file, i.e. of the
+        #  photo this one was cropped from, which would be taken for a
+        #  duplicate of this one. gh-311
+        if copy.batched_tags or (isinstance(media, Media) and
+                                 media.get_original_checksum() is not None):
+            copy.set_original_checksum(checksum)
+        return complete
+
+    def get_tags_of_copy(self, media, source, checksum):
         """The tags which write_metadata_to_copy() writes to the copy of a
         file. Nothing is written.
 
@@ -1363,10 +1387,7 @@ class FileSystem(object):
             in it
         """
         copy = media.for_copy(source)
-        copy.batch_writes()
-        complete = media.write_deferred(source, copy)
-        copy.set_original_name(
-            self.recorded_original_name(media.get_metadata(), source))
+        complete = self.batch_tags_of_copy(media, copy, source, checksum)
         return dict(copy.batched_tags or {}), complete
 
     def place_prepared_copy(self, prepared, media, source, dest_path):
@@ -1379,7 +1400,7 @@ class FileSystem(object):
                 constants.dry_run or prepared.media is not media or
                 # A plugin may have changed the source
                 not prepared.is_current() or
-                self.get_tags_of_copy(media, source) !=
+                self.get_tags_of_copy(media, source, prepared.checksum) !=
                 (prepared.tags, True)):
             return None
         try:
@@ -1391,7 +1412,7 @@ class FileSystem(object):
         prepared.copy_path = None
         return prepared.copy_checksum
 
-    def write_metadata_to_copy(self, media, source, dest_path):
+    def write_metadata_to_copy(self, media, source, dest_path, checksum):
         """Write changes to the metadata of the source file which were
         deferred (e.g. import with --location) and its name to its copy.
 
@@ -1400,6 +1421,7 @@ class FileSystem(object):
         :param media: The media object of the source file.
         :param str source: Path of the source file.
         :param str dest_path: Path of the copy.
+        :param str checksum: Checksum of the source file.
         """
         # The copy has the permissions of the source which may be read-only.
         dest_mode = os.stat(dest_path).st_mode
@@ -1410,11 +1432,8 @@ class FileSystem(object):
         #  it is written once: ExifTool rewrites the whole file for each
         #  write.
         copy = media.for_copy(dest_path)
-        copy.batch_writes()
         deferred = bool(media.deferred_writes)
-        status = media.write_deferred(dest_path, copy)
-        copy.set_original_name(
-            self.recorded_original_name(media.get_metadata(), source))
+        status = self.batch_tags_of_copy(media, copy, source, checksum)
         tags = dict(copy.batched_tags or {})
         written = copy.write_batched()
         if isinstance(media, Photo) and (

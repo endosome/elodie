@@ -83,6 +83,9 @@
     StackPrimary => { },
     # Which automatic album rules ran on the file (elodie/auto_albums.py), e.g. "screenshots-v1": the rule is not applied twice
     AutoAlbums => { },
+    # The sha256 of the file this one was imported from. Writing metadata
+    #  changes the checksum, generate-db finds the original with it. gh-311
+    OriginalChecksum => { },
 );
 
 # NOTE: All tag names used in the following tables are case sensitive.

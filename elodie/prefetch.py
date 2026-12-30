@@ -315,7 +315,7 @@ class Prefetcher(object):
         writing the tags to the copy writes the whole file twice.
         """
         tags, complete = self.filesystem.get_tags_of_copy(
-            prepared.media, prepared.source)
+            prepared.media, prepared.source, prepared.checksum)
         if not complete or (tags and is_unwritable(prepared.source)):
             return
         path = self._get_staging_path()

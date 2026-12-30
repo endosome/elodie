@@ -37,7 +37,7 @@ from elodie.media.video import Video
 from elodie.repair import is_unwritable, repair
 from elodie.plugins.plugins import Plugins
 from elodie.result import Result
-from elodie.external.pyexiftool import ExifTool, has_line_break
+from elodie.external.pyexiftool import ExifTool, file_argument, has_line_break
 from elodie.prefetch import Prefetcher
 from elodie.dependencies import get_exiftool
 
@@ -621,6 +621,75 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
         sys.exit(1)
 
 
+def keep_checksums(hash_db, previous, know_original):
+    """Add the checksums of the previous database to the ones of the files:
+    those of the originals the files were imported from and which are not in
+    the files, i.e. of imports by an older version. gh-311
+
+    Only for files with a content the previous database knows. They can have
+    another path now.
+
+    :param dict hash_db: Paths by the checksums of the content of the files.
+    :param previous: tuples of checksum and path
+    :param set know_original: Paths of the files which contain the checksum
+        of their original. Older checksums of the path can be the ones of
+        another file which was there.
+    """
+    by_path = {}
+    for checksum, path in previous:
+        by_path.setdefault(os.path.abspath(path), []).append(checksum)
+    known = {}
+    for path, checksums in by_path.items():
+        # The one of the content was added last
+        found = [hash_db[c] for c in reversed(checksums) if c in hash_db]
+        if found:
+            current = path if path in found else found[0]
+            if current not in know_original:
+                known.update((checksum, current) for checksum in checksums)
+    for checksum, path in known.items():
+        hash_db.setdefault(checksum, path)
+
+
+def get_original_checksums(paths):
+    """Read the checksums of the originals from imported files. gh-311
+
+    :returns: generator of tuples of checksum and path
+    """
+    # Undecodable names are read alone: they change how all names in the
+    #  output of ExifTool are decoded
+    batches, batch = [], []
+    for path in paths:
+        if has_line_break(path):
+            continue
+        try:
+            path.encode('utf-8')
+        except UnicodeEncodeError:
+            batches.append([path])
+            continue
+        batch.append(path)
+        if len(batch) == 200:
+            batches.append(batch)
+            batch = []
+    if batch:
+        batches.append(batch)
+
+    for batch in batches:
+        by_name = {os.path.normpath(path): path for path in batch}
+        try:
+            output = ExifTool().execute_json(
+                '-' + Media.original_checksum_key,
+                *[file_argument(path) for path in batch])
+        except ValueError:
+            # No output, i.e. for a file which is gone
+            continue
+        for attributes in output:
+            checksum = str(attributes.get(Media.original_checksum_key))
+            path = (batch[0] if len(batch) == 1 else
+                    by_name.get(os.path.normpath(attributes['SourceFile'])))
+            if path and re.match('[0-9a-f]{64}$', checksum):
+                yield checksum, path
+
+
 @click.command('generate-db')
 @click.option('--source', type=click.Path(file_okay=False),
               required=True, help='Source of your photo library.')
@@ -662,6 +731,12 @@ def _generate_db(source, debug):
         for path in unreadable:
             for checksum in paths.get(os.path.abspath(path), ()):
                 hash_db.setdefault(checksum, path)
+
+    originals = list(get_original_checksums(list(hash_db.values())))
+    keep_checksums(hash_db, db.all(), {path for checksum, path in originals})
+    for checksum, path in originals:
+        # A file with this content is the better one
+        hash_db.setdefault(checksum, path)
 
     db.replace_hash_db(hash_db)
     db.update_hash_db()

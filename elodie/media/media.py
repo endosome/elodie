@@ -402,6 +402,7 @@ class Media(Base):
     people_key = 'XMP:PersonInImage'
     archived_key = 'XMP:Archived'
     auto_albums_key = 'XMP:AutoAlbums'
+    original_checksum_key = 'XMP:OriginalChecksum'
     stack_key = 'XMP:Stack'
     stack_primary_key = 'XMP:StackPrimary'
 
@@ -645,6 +646,27 @@ class Media(Base):
 
         tags = {self.original_name_key: name}
         status = self.__set_tags(tags)
+        self.reset_cache()
+        return status
+
+    def get_original_checksum(self):
+        """The sha256 of the file this one was imported from.
+
+        :returns: str or None
+        """
+        if not self.is_valid():
+            return None
+        value = (self.get_exiftool_attributes() or {}).get(
+            self.original_checksum_key)
+        return str(value) if value is not None else None
+
+    def set_original_checksum(self, checksum):
+        """Set the sha256 of the file this one was imported from. gh-311"""
+        if not self.is_valid():
+            return None
+        if self.skip_write('set_original_checksum', (checksum,)):
+            return True
+        status = self.__set_tags({self.original_checksum_key: checksum})
         self.reset_cache()
         return status
 

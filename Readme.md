@@ -246,6 +246,8 @@ Options:
   --help              Show this message and exit.
 ```
 
+Importing a photo writes its original name to the copy in your library, so the copy has another checksum than the original. I store the checksum of the original in the copy as well: with a new database, i.e. on another computer, I still know which photos you have imported. For photos imported before I did this I keep the checksums of the originals which are in the current `hash.json`, so don't delete it before you run this. Text files only have the one in `hash.json`.
+
 #### Run batch operations for all plugins
 
 ```
@@ -555,6 +557,7 @@ When I organize photos I look at the embedded metadata. Here are the details of 
 | Title (photo) | XMP:Title |   |
 | Title (video, audio) | XMP:DisplayName |   |
 | Album | XMP-xmpDM:Album, XMP:Album | XMP:Album is user defined in `configs/ExifTool_config` for backwards compatability |
+| Checksum of the original | XMP:OriginalChecksum | sha256 of the file a photo, video or audio file was imported from, user defined in `configs/ExifTool_config` |
 | Camera Make (photo, video) | EXIF:Make, QuickTime:Make |   |
 | Camera Model (photo, video) | EXIF:Model, QuickTime:Model |   |
 

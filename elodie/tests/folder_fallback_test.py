@@ -65,3 +65,26 @@ def test_the_album_is_a_fallback():
 def test_extension(full_path, expected):
     # gh-271
     assert _folder(full_path, custom='%extension files') == expected
+
+
+@pytest.mark.parametrize('full_path', ['%year/%album|%location|"Unknown Location"', '%year/%country|%month/%city|"."'])
+def test_a_place_which_is_not_found_is_looked_up_once_per_file(tmp_path, full_path):
+    # Requests to MapQuest cost money
+    from elodie import geolocation
+    config = {'Directory': {'year': '%Y', 'month': '%m', 'location': '%city', 'city': '%city', 'country': '%country',
+                            'full_path': full_path},
+              'File': {'date': '%Y', 'location': '%city', 'name': '%date-%location.%extension'}}
+    filesystem = FileSystem()
+    with mock.patch('elodie.filesystem.load_config', return_value=config), \
+            mock.patch.object(geolocation, 'get_key', return_value='key'), \
+            mock.patch.object(geolocation, 'lookup', return_value=None) as lookup:
+        for count in (1, 2):
+            metadata = {'date_taken': time.strptime('2015', '%Y'), 'album': None, 'extension': 'jpg',
+                        'latitude': 1.5, 'longitude': 2.5}
+            filesystem.get_folder_path(metadata)
+            assert filesystem.get_file_name(metadata) == '2015-unknown location.jpg'
+            assert lookup.call_count == count
+        # i.e. update --location
+        metadata['latitude'] = 3.5
+        filesystem.get_folder_path(metadata)
+        assert lookup.call_count == 3

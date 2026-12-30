@@ -92,6 +92,9 @@ class FileSystem(object):
         #  https://travis-ci.org/jmathai/elodie/builds/483012902
         self.whitespace_regex = '[ \t\n\r\f\v]+'
 
+        # Metadata, position and place name of a file, see get_place_name()
+        self.last_place = None
+
         # The elodie.prefetch.Prefetcher of an import, which prepares files
         self.prefetcher = None
 
@@ -333,10 +336,7 @@ class FileSystem(object):
                     this_value = self.format_date(mask, metadata)
                     break
                 elif part in ('location', 'city', 'state', 'country'):
-                    place_name = geolocation.place_name(
-                        metadata['latitude'],
-                        metadata['longitude']
-                    )
+                    place_name = self.get_place_name(metadata)
 
                     location_parts = re.findall('(%[^%]+)', mask)
                     this_value = self.parse_mask_for_location(
@@ -642,6 +642,18 @@ class FileSystem(object):
             return ''
         return os.path.join(*folders)
 
+    def get_place_name(self, metadata):
+        """The name of the place of a file. It is needed several times for a
+        file and one which is not found is not in the database, each time was
+        a request to MapQuest."""
+        position = (metadata['latitude'], metadata['longitude'])
+        # The next file asks again, it can have been a problem of the network
+        if (self.last_place is None or self.last_place[0] is not metadata or
+                self.last_place[1] != position):
+            self.last_place = (
+                metadata, position, geolocation.place_name(*position))
+        return self.last_place[2]
+
     def is_location_unknown(self, part, mask, metadata):
         """Whether a part of a folder contains the name of a place and the
         file has no location or it was not found.
@@ -655,8 +667,7 @@ class FileSystem(object):
         if not any(name in ('location', 'city', 'state', 'country')
                    for name in names):
             return False
-        place_name = geolocation.place_name(
-            metadata['latitude'], metadata['longitude'])
+        place_name = self.get_place_name(metadata)
         return place_name.get('default') == geolocation.__DEFAULT_LOCATION__
 
     def get_dynamic_path(self, part, mask, metadata):
@@ -688,10 +699,7 @@ class FileSystem(object):
         elif part in ('day', 'month', 'year'):
             return self.format_date(mask, metadata)
         elif part in ('location', 'city', 'state', 'country'):
-            place_name = geolocation.place_name(
-                metadata['latitude'],
-                metadata['longitude']
-            )
+            place_name = self.get_place_name(metadata)
 
             location_parts = re.findall('(%[^%]+)', mask)
             parsed_folder_name = self.parse_mask_for_location(

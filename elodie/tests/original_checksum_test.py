@@ -1,6 +1,7 @@
 """The checksum of the original in the copy of the library. gh-311"""
 import os
 import shutil
+import sys
 
 import pytest
 
@@ -114,13 +115,35 @@ def test_a_file_replaced_at_the_same_path_has_only_its_own_checksums(tmp_path):
     assert set(dict(Db.shared().all())) == {helper.checksum(original), helper.checksum(path)}
 
 
+@pytest.mark.parametrize('workers', ['0', '3'])
+def test_many_files(tmp_path, monkeypatch, workers):
+    monkeypatch.setenv('ELODIE_WORKERS', workers)
+    library = tmp_path / 'library'
+    path = _copy('plain.jpg', library, '0.jpg')
+    ExifTool().execute(b'-overwrite_original', b'-%s=%064d' % (KEY.encode(), 0), path.encode())
+    with open(path, 'rb') as handle:
+        content = handle.read()
+    expected = {'%064d' % 0: path}
+    for i in range(1, 130):
+        expected['%064d' % i] = str(library / ('%d.jpg' % i))
+        with open(expected['%064d' % i], 'wb') as handle:
+            handle.write(content.replace(b'%064d' % 0, b'%064d' % i))
+
+    _generate_db(library)
+
+    found = dict(Db.shared().all())
+    assert len(found) == 260 and {key: found.get(key) for key in expected} == expected
+
+
 @pytest.mark.parametrize('value', ['x', 'A' * 64, 'a' * 65, 'a' * 64])
 def test_only_a_checksum_is_read(tmp_path, value):
     path = _copy('plain.jpg', tmp_path / 'library')
     ExifTool().set_tags({KEY: value}, path)
     os.path.exists(path + '_original') and os.remove(path + '_original')
-    # Undecodable names change how the output of ExifTool is decoded
-    _copy('no-exif.jpg', tmp_path / 'library', os.fsdecode(b'caf\xe9.jpg'))
+    # Undecodable names change how the output of ExifTool is decoded, only
+    #  Linux allows them
+    _copy('no-exif.jpg', tmp_path / 'library',
+          os.fsdecode(b'caf\xe9.jpg') if sys.platform.startswith('linux') else 'b.jpg')
 
     _generate_db(tmp_path / 'library')
 

@@ -246,11 +246,12 @@ Usage: elodie.py generate-db [OPTIONS]
   signatures of media files. The hash.json file is located at ~/.elodie/.
 
 Options:
-  --source DIRECTORY  Source of your photo library.  [required]
-  --help              Show this message and exit.
+  --source DIRECTORY       Source of your photo library.  [required]
+  --workers INTEGER RANGE  Read this many files at the same time, see import.
+  --help                   Show this message and exit.
 ```
 
-Importing a photo writes its original name to the copy in your library, so the copy has another checksum than the original. I store the checksum of the original in the copy as well: with a new database, i.e. on another computer, I still know which photos you have imported. For photos imported before I did this I keep the checksums of the originals which are in the current `hash.json`, so don't delete it before you run this. Text files only have the one in `hash.json`.
+Importing a photo writes its original name to the copy in your library, so the copy has another checksum than the original. I store the checksum of the original in the copy as well: with a new database, i.e. on another computer, I still know which photos you have imported. For photos imported before I did this I keep the checksums of the originals which are in the current `hash.json`, so don't delete it before you run this. That needs the checksum of the copy in `hash.json` too, which very old versions didn't store (`verify` reports their files as changed). Text files only have the one in `hash.json`.
 
 #### Run batch operations for all plugins
 
@@ -274,11 +275,12 @@ Usage: elodie.py verify [OPTIONS]
   they were imported (bit rot).
 
 Options:
-  --debug  Show more verbose debug output.
-  --help   Show this message and exit.
+  --debug                  Show more verbose debug output.
+  --workers INTEGER RANGE  Read this many files at the same time, see import.
+  --help                   Show this message and exit.
 ```
 
-`verify` exits with 1 if a file is missing or changed. Files imported with an earlier version of elodie are reported as changed since only the checksum of their source was stored; `generate-db` stores the checksums of the files in the library instead, but then a source which was imported before is no longer recognized as a duplicate.
+`verify` exits with 1 if a file is missing or changed. Files imported with an earlier version of elodie are reported as changed since only the checksum of their source was stored; `generate-db` stores the checksums of the files in the library instead, but then the source of such a file is no longer recognized as a duplicate.
 
 `import`, `update` and `verify` exit with 1 if a file could not be processed, an error for one file does not stop the others. Files which were imported before (duplicates) are no error. Files in the destination are not imported into it again, so the source can contain the destination.
 

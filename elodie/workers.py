@@ -49,12 +49,14 @@ def count():
     return min(DEFAULT_WORKERS, available_cpus())
 
 
-def ordered_map(function, items, stopped=None):
+def ordered_map(function, items, stopped=None, initializer=None):
     """Call a function for each item in threads and yield the results in the
     order of the items. Only a few items are taken ahead.
 
     :param threading.Event stopped: Set when the results are not needed any
         more, i.e. after Ctrl+C.
+    :param initializer: Called in each thread before its first item, not if
+        there are no threads.
     :returns: generator of tuples of the item, the result and the exception
         (None if there was none)
     """
@@ -68,7 +70,7 @@ def ordered_map(function, items, stopped=None):
             yield item, result, error
         return
 
-    executor = ThreadPoolExecutor(threads)
+    executor = ThreadPoolExecutor(threads, initializer=initializer)
     pending = deque()
     items = iter(items)
 

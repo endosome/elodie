@@ -667,21 +667,44 @@ def get_original_checksums(paths):
             batches.append([path])
             continue
         batch.append(path)
-        if len(batch) == 200:
+        if len(batch) == 50:
             batches.append(batch)
             batch = []
     if batch:
         batches.append(batch)
 
-    for batch in batches:
-        by_name = {os.path.normpath(path): path for path in batch}
+    def read(batch):
         try:
-            output = ExifTool().execute_json(
+            return ExifTool().execute_json(
                 '-' + Media.original_checksum_key,
                 *[file_argument(path) for path in batch])
         except ValueError:
             # No output, i.e. for a file which is gone
-            continue
+            return []
+
+    # Each thread has its own ExifTool. They are started here: on Linux it
+    #  exits with the thread which started it.
+    exiftools = []
+    if len(batches) > 1 and workers.count() > 1:
+        exiftools = [ExifTool().another() for _ in range(workers.count())]
+    waiting = list(exiftools)
+    try:
+        for exiftool in exiftools:
+            exiftool.start()
+        results = (workers.ordered_map(
+            read, batches, initializer=lambda: waiting.pop().use_in_thread())
+            if exiftools else ((batch, read(batch), None) for batch in batches))
+        yield from _get_checksums_of_output(results)
+    finally:
+        for exiftool in exiftools:
+            exiftool.terminate()
+
+
+def _get_checksums_of_output(results):
+    for batch, output, error in results:
+        if error is not None:
+            raise error
+        by_name = {os.path.normpath(path): path for path in batch}
         for attributes in output:
             checksum = str(attributes.get(Media.original_checksum_key))
             path = (batch[0] if len(batch) == 1 else

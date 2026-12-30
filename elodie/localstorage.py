@@ -3,6 +3,7 @@ Methods for interacting with information Elodie caches about stored media.
 """
 
 import atexit
+import bisect
 import contextlib
 import errno
 import hashlib
@@ -11,14 +12,16 @@ import os
 import stat
 import sys
 import tempfile
+import threading
 import time
 
-from math import radians, cos, sqrt
+from math import degrees, radians, cos, sqrt
 from shutil import copyfile
 from time import strftime
 
 from elodie import constants
 from elodie import log
+from elodie import workers
 
 
 #: The shared Db is written to disk after this many changes (added hashes or
@@ -27,6 +30,56 @@ from elodie import log
 #:  the library.
 WRITE_EVERY_CHANGES = 100
 WRITE_EVERY_SECONDS = 10
+
+#: A periodic write waits for this many times the duration of the last one.
+#:  With hundreds of thousands of files in the library a write takes longer
+#:  than importing the files of WRITE_EVERY_CHANGES, most of the time of an
+#:  import was spent on it.
+WRITE_PAUSE = 20
+#: Seconds, what was not written is lost when elodie is killed (kill -9).
+MAXIMUM_WRITE_PAUSE = 60
+#: Seconds, faster writes do not matter.
+WRITE_IS_SLOW = 0.02
+
+#: Files are read in blocks of this size for their checksum.
+CHECKSUM_BLOCK_SIZE = 1024 * 1024
+
+#: The radius of the earth in meters
+EARTH_RADIUS = 6371000
+
+
+class Stopped(Exception):
+    """Reading a file was stopped by another thread."""
+
+
+def checksum_of(file_path, blocksize=CHECKSUM_BLOCK_SIZE, stopped=None):
+    """The SHA-256 of a file. It can be called in several threads at the same
+    time.
+
+    :param stopped: function which returns True when the result is not needed
+        any more, Stopped is raised then
+    :returns: str
+    """
+    hasher = hashlib.sha256()
+    # One buffer which is filled again, without a copy of each block
+    buffer = bytearray(blocksize)
+    view = memoryview(buffer)
+    with open(file_path, 'rb', buffering=0) as f:
+        while True:
+            size = f.readinto(view)
+            if not size:
+                return hasher.hexdigest()
+            hasher.update(view[:size])
+            if stopped is not None and stopped():
+                raise Stopped()
+
+
+def create_application_directory():
+    """The folder of the databases, which contain the paths of the photos
+    and where they were taken. Only the user can read a new one."""
+    directory = constants.application_directory()
+    if not os.path.exists(directory):
+        os.makedirs(directory, mode=0o700)
 
 
 #: The errors of a lock which another process holds.
@@ -87,8 +140,7 @@ class Db(object):
     def __init__(self):
         # verify that the application directory (~/.elodie) exists,
         #   else create it
-        if not os.path.exists(constants.application_directory()):
-            os.makedirs(constants.application_directory())
+        create_application_directory()
 
         # A database which does not exist is created. One which exists is
         #  restored from its backup when it cannot be read (see _load()).
@@ -113,6 +165,8 @@ class Db(object):
         # A monotonic clock, the time of the computer can jump
         self.last_write = {'hash': time.monotonic(),
                            'location': time.monotonic()}
+        # Seconds the last periodic write took
+        self.write_duration = {'hash': 0, 'location': 0}
         # Written periodically, without fsync, since the last durable write
         self.written_not_durable = {'hash': False, 'location': False}
         # The last durable version is kept as a backup before a periodic
@@ -120,6 +174,17 @@ class Db(object):
         self.backed_up = {'hash': False, 'location': False}
         # Checksums by path, see move_hashes()
         self.paths = None
+        # The locations by latitude, see get_location_name()
+        self.location_index = []
+        self.indexed_locations = None
+        # The coordinates found for a name in this run, see
+        #  geolocation.coordinates_by_name()
+        self.coordinates_of_names = {}
+        # Place names which were looked up ahead by position, see
+        #  geolocation.look_up_ahead()
+        self.places_ahead = {}
+        # The threads which prepare files look at the locations as well
+        self.location_lock = threading.RLock()
 
     @classmethod
     def shared(cls):
@@ -163,8 +228,7 @@ class Db(object):
         it is released.
         """
         directory = constants.application_directory()
-        if not os.path.exists(directory):
-            os.makedirs(directory)
+        create_application_directory()
         lock_file = open(os.path.join(directory, 'elodie.lock'), 'a')
         try:
             locked = _try_lock(lock_file)
@@ -319,14 +383,6 @@ class Db(object):
             if os.path.abspath(self.hash_db.get(key, '')) == old_path:
                 self.add_hash(key, new_path)
 
-    # Location database
-    # Currently quite simple just a list of long/lat pairs with a name
-    # If it gets many entries a lookup might take too long and a better
-    # structure might be needed. Some speed up ideas:
-    # - Sort it and inter-half method can be used
-    # - Use integer part of long or lat as key to get a lower search list
-    # - Cache a small number of lookups, photos are likely to be taken in
-    #   clusters around a spot during import.
     def add_location(self, latitude, longitude, place, write=False):
         """Add a location to the database.
 
@@ -339,7 +395,8 @@ class Db(object):
         data['lat'] = latitude
         data['long'] = longitude
         data['name'] = place
-        self.location_db.append(data)
+        with self.location_lock:
+            self.location_db.append(data)
         self.pending_changes['location'] += 1
         if(write is True):
             self.update_location_db()
@@ -360,24 +417,30 @@ class Db(object):
         """
         return key in self.hash_db
 
-    def checksum(self, file_path, blocksize=65536):
+    def checksum(self, file_path, blocksize=CHECKSUM_BLOCK_SIZE,
+                 stopped=None):
         """Create a hash value for the given file.
-
-        See http://stackoverflow.com/a/3431835/1318758.
 
         :param str file_path: Path to the file to create a hash for.
         :param int blocksize: Read blocks of this size from the file when
             creating the hash.
+        :param stopped: See checksum_of()
         :returns: str
         """
-        hasher = hashlib.sha256()
-        with open(file_path, 'rb') as f:
-            buf = f.read(blocksize)
+        return checksum_of(file_path, blocksize, stopped)
 
-            while len(buf) > 0:
-                hasher.update(buf)
-                buf = f.read(blocksize)
-            return hasher.hexdigest()
+    def checksums(self, file_paths):
+        """The checksums of many files, several files are read at the same
+        time (see elodie.workers).
+
+        :returns: generator of tuples of the path, its checksum and the
+            exception if it could not be read, in the order of the paths
+        """
+        stopped = threading.Event()
+        return workers.ordered_map(
+            lambda path: self.checksum(
+                path, CHECKSUM_BLOCK_SIZE, stopped.is_set),
+            file_paths, stopped)
 
     def get_hash(self, key):
         """Get the hash value for a given key.
@@ -398,10 +461,20 @@ class Db(object):
             the given latitude and longitude.
         :returns: str, or None if a matching location couldn't be found.
         """
-        # The closest location within the threshold
-        closest_d = sys.maxsize
-        name = None
-        for data in self.location_db:
+        with self.location_lock:
+            return self._get_location_name(latitude, longitude, threshold_m)
+
+    def _get_location_name(self, latitude, longitude, threshold_m):
+        # The closest location within the threshold. Only the ones whose
+        #  latitude is close enough are looked at, an import does this for
+        #  each photo. The distance is at least the one of the latitudes.
+        index = self.get_location_index()
+        margin = degrees(threshold_m / EARTH_RADIUS) * 1.001
+        first = bisect.bisect_left(index, (latitude - margin,))
+        last = bisect.bisect_right(index, (latitude + margin, len(index)))
+        closest = None
+        for _, position in index[first:last]:
+            data = self.location_db[position]
             # As threshold is quite small use simple math
             # From http://stackoverflow.com/questions/15736995/how-can-i-quickly-estimate-the-distance-between-two-latitude-longitude-points  # noqa
             # convert decimal degrees to radians
@@ -411,15 +484,35 @@ class Db(object):
                 [longitude, latitude, data['long'], data['lat']]
             ))
 
-            r = 6371000  # radius of the earth in m
             x = (lon2 - lon1) * cos(0.5 * (lat2 + lat1))
             y = lat2 - lat1
-            d = r * sqrt(x * x + y * y)
-            if d <= threshold_m and d < closest_d:
-                name = data['name']
-                closest_d = d
+            d = EARTH_RADIUS * sqrt(x * x + y * y)
+            # The one which was added first if two are as close
+            if d <= threshold_m and (
+                    closest is None or (d, position) < closest):
+                closest = (d, position)
 
-        return name
+        if closest is None:
+            return None
+        return self.location_db[closest[1]]['name']
+
+    def get_location_index(self):
+        """The latitude and the position in the location db of each location,
+        sorted. Locations which were added since the last call are added.
+        """
+        if (self.indexed_locations is not self.location_db or
+                len(self.location_index) > len(self.location_db)):
+            # The location db was replaced
+            self.indexed_locations = self.location_db
+            self.location_index = []
+        new = [(data['lat'], position) for position, data in
+               enumerate(self.location_db[len(self.location_index):],
+                         len(self.location_index))]
+        if len(new) == 1:
+            bisect.insort(self.location_index, new[0])
+        elif new:
+            self.location_index = sorted(self.location_index + new)
+        return self.location_index
 
     def get_location_coordinates(self, name):
         """Get the latitude and longitude for a location.
@@ -483,6 +576,11 @@ class Db(object):
                 time.monotonic() - self.last_write[name] <
                 WRITE_EVERY_SECONDS):
             return
+        duration = self.write_duration[name]
+        if (periodically and duration > WRITE_IS_SLOW and
+                time.monotonic() - self.last_write[name] <
+                min(WRITE_PAUSE * duration, MAXIMUM_WRITE_PAUSE)):
+            return
 
         # The periodic writes are atomic, only the last one of a run (see
         #  flush()) is durable too since fsync takes seconds for a large
@@ -492,12 +590,15 @@ class Db(object):
         if not durable and not self.backed_up[name]:
             self._back_up(path)
             self.backed_up[name] = True
+        started = time.monotonic()
         if name == 'hash':
             self._write(path, self.hash_db, durable)
         else:
             self._write(path, self.location_db, durable)
         self.pending_changes[name] = 0
         self.last_write[name] = time.monotonic()
+        if not durable:
+            self.write_duration[name] = self.last_write[name] - started
         self.written_not_durable[name] = not durable
         if durable:
             # The next periodic write keeps this version as the backup

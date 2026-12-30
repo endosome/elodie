@@ -735,6 +735,18 @@ class Media(Base):
         return self._write_succeeded(status)
 
     @staticmethod
+    def output_was_written(status):
+        """Check the output of ExifTool for writing to a new file with -o.
+        It is "copied" when all tags had their value already.
+
+        :param bytes status: Output of ExifTool.
+        :returns: bool
+        """
+        return (bool(status) and b'due to errors' not in status and
+                re.search(rb'\b1 image files (?:created|copied|updated)',
+                          status) is not None)
+
+    @staticmethod
     def _write_succeeded(status):
         """Check the output of ExifTool for writing a file. It reports the
         number of files, i.e. "0 image files updated" and "1 files weren't

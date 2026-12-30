@@ -192,8 +192,26 @@ Options:
   --dry-run                Show what would be done without making any changes.
   --exclude-regex TEXT     Regular expression for directories or files to
                            exclude.
+  --report FILE            Write the paths of the files imported now (not
+                           duplicates) to this file, one per line.
+  --workers INTEGER RANGE  Read this many files at the same time. The default
+                           is the one of config.ini or up to 4, try 1 on a
+                           hard disk, 0 reads one file after the other.
   --help                   Show this message and exit.
 ```
+
+##### How fast is it?
+
+I read, hash and write up to four files at the same time while I decide about one after the other. The result is the same as without it: the same names, folders, duplicates and order. `verify`, `generate-db` and `folder-albums scan` read several files at the same time too.
+
+Set another number with `--workers`, the environment variable `ELODIE_WORKERS` or in `~/.elodie/config.ini`. More can help with a fast SSD, try 1 if your photos are on a hard disk or a slow network share. 0 turns it off.
+
+```
+[Performance]
+workers=4
+```
+
+While I import, the next files are written to a hidden folder `.elodie-staging-...` in your library and then moved to their place. It is removed at the end. If I'm killed it stays, I remove it on an import after a day.
 
 #### Update photos
 
@@ -436,6 +454,10 @@ Files are named and put in folders by the time they were taken, the same on ever
 
 If a camera's clock was wrong, correct the time with `./elodie.py update --time`.
 
+#### Unusual names
+
+A name which is too long for the file system, i.e. with a long title, is shortened. A line break in an album becomes a space. I skip a photo or video when its own name or folder contains a line break, rename it to import it.
+
 #### Files which can't store metadata
 
 ExifTool can't write MP3, FLAC, OGG and Opus audio files and MKV and WebM videos. Elodie reads their dates, but can't store an album, title, location, date or the original file name in them. It reports this when importing or updating them. An album from `--album-from-folder` is then only part of their folder, a later `update` moves them out of it.
@@ -449,6 +471,8 @@ If you imported your photos without `--album-from-folder` and want their folders
 If you notice some photos were incorrectly organized you should definitely let me know. In the example above I put two photos into an *Unknown Location* folder because I didn't find GPS information in their EXIF. To fix this I'll help you add GPS information into the photos' EXIF and then I'll reorganize them.
 
 #### Tell me where your photos were taken
+
+Write the region or country behind the city, i.e. "Las Vegas, NV" or "Warsaw, Poland". Without a MapQuest key I don't guess when there is more than one city with the name.
 Run the command below if you want to tell me the photos were taken in Las Vegas. You don't have to type all that in though. It's easier to just type `./elodie.py update --location="Las Vegas, NV" ` and select and drag the files from *OS X Finder* into the terminal.
 
 ```

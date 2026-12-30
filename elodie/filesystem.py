@@ -24,6 +24,23 @@ from elodie.media.photo import Photo
 from elodie.media.video import Video
 from elodie.plugins.plugins import Plugins
 
+#: Most file systems allow 255 bytes for the name of a file or folder.
+MAXIMUM_FOLDER_BYTES = 255
+#: A temporary name is longer, .<name>.xxxxxxxx.elodie-tmp
+MAXIMUM_NAME_BYTES = 234
+#: Longer names are cut to this, which leaves room for -1 and .xmp
+SHORTENED_BYTES = 225
+
+#: They are allowed in names but break lists of files, terminals and the
+#:  arguments of ExifTool.
+CONTROL_CHARACTERS = re.compile('[\x00-\x1f\x7f]+')
+
+
+def shorten(name, maximum):
+    """Cut a name to a number of bytes, not within a character."""
+    return os.fsencode(name)[:maximum].decode('utf-8', 'ignore').rstrip(' .-')
+
+
 class FileSystem(object):
     """A class for interacting with the file system."""
 
@@ -74,6 +91,9 @@ class FileSystem(object):
         #  https://travis-ci.org/jmathai/elodie/builds/483012902
         self.whitespace_regex = '[ \t\n\r\f\v]+'
 
+        # The elodie.prefetch.Prefetcher of an import, which prepares files
+        self.prefetcher = None
+
         # Instantiate a plugins object
         self.plugins = Plugins()
 
@@ -96,6 +116,11 @@ class FileSystem(object):
             if os.path.dirname(src) == os.path.dirname(dst):
                 # Renamed, the listing was updated for the removal
                 dst_modified = self.get_directory_modified(dst)
+            self.update_directory_listing(dst, True, dst_modified)
+        elif operation_type == 'place':
+            # A copy which was prepared, see elodie.prefetch
+            dst_modified = self.get_directory_modified(dst)
+            os.replace(src, dst)
             self.update_directory_listing(dst, True, dst_modified)
         elif operation_type == 'copy':
             dst_modified = self.get_directory_modified(dst)
@@ -282,7 +307,7 @@ class FileSystem(object):
         #  ]
         name_template, definition = self.get_file_name_definition()
 
-        name = name_template
+        values = {}
         for parts in definition:
             this_value = None
             for this_part in parts:
@@ -322,30 +347,42 @@ class FileSystem(object):
                     this_value = part[1:-1]
                     break
 
-            # Here we replace the placeholder with it's corresponding value.
-            # Check if this_value was not set so that the placeholder
-            #  can be removed completely.
-            # For example, %title- will be replaced with ''
-            # Else replace the placeholder (i.e. %title) with the value.
-            if this_value is None:
-                name = re.sub(
-                    #'[^a-z_]+%{}'.format(part),
-                    '[^a-zA-Z0-9_]+%{}'.format(part),
-                    '',
-                    name,
-                )
-            else:
-                # Values come from metadata, a / in a title must not make
-                #  a folder. The value is inserted as it is, re.sub would
-                #  interpret backslashes in it.
+            # Values come from metadata, a / in a title must not make
+            #  a folder.
+            if this_value is not None:
                 this_value = re.sub(r'[/\\]', '-', this_value)
-                name = re.sub(
-                    '%{}'.format(part),
-                    lambda match: this_value,
-                    name,
-                )
+            values[part] = this_value
 
-        return self.capitalize_name(name)
+        # A placeholder without a value is removed with the separator before
+        #  it, i.e. -%title. This is done in the template: the end of a value,
+        #  i.e. the ) of "photo (1)", is no separator.
+        name = re.sub(
+            '[^a-zA-Z0-9_%]*%([a-z_]+)',
+            lambda match: ('' if values.get(match.group(1), '') is None
+                           else match.group(0)),
+            name_template)
+        if name != name_template and name_template.startswith('%'):
+            # The first placeholder was removed, i.e. of %title-%date
+            name = re.sub('^[^a-zA-Z0-9_%.]+', '', name)
+        # The values are inserted as they are and in one step, one can
+        #  contain a placeholder
+        name = re.sub(
+            '%([a-z_]+)',
+            lambda match: (match.group(0) if match.group(1) not in values
+                           else values[match.group(1)]),
+            name)
+
+        return self.limit_file_name(self.capitalize_name(
+            CONTROL_CHARACTERS.sub('', name)))
+
+    def limit_file_name(self, name):
+        """Shorten a file name which is too long for the file system, i.e.
+        with a long title. Its extension stays."""
+        if len(os.fsencode(name)) <= MAXIMUM_NAME_BYTES:
+            return name
+        base, extension = os.path.splitext(name)
+        return shorten(
+            base, SHORTENED_BYTES - len(os.fsencode(extension))) + extension
 
     def get_file_name_definition(self):
         """Returns a list of folder definitions.
@@ -476,6 +513,17 @@ class FileSystem(object):
 
         return self.cached_folder_path_definition
 
+    def uses_locations(self):
+        """Whether the names of places can be in the folders or file names."""
+        config = load_config()
+        folders = (config['Directory'] if 'Directory' in config
+                   else self.default_folder_path_definition)
+        names = (config['File'] if 'File' in config
+                 else self.default_file_name_definition)
+        used = ' '.join((folders.get('full_path', ''),
+                         folders.get('custom', ''), names.get('name', '')))
+        return re.search('%(location|city|state|country)', used) is not None
+
     def is_fallback_string(self, part):
         """Check if a part of a folder is a fallback string (i.e. "foo").
 
@@ -554,8 +602,13 @@ class FileSystem(object):
         #  but . and .. must not leave the folder.
         folders = []
         for folder in path:
-            folders.extend(part for part in re.split(r'[/\\]', folder)
-                           if part.strip() not in ('', '.', '..'))
+            # i.e. a line break in an album
+            folder = CONTROL_CHARACTERS.sub(' ', folder).strip()
+            for part in re.split(r'[/\\]', folder):
+                if len(os.fsencode(part)) > MAXIMUM_FOLDER_BYTES:
+                    part = shorten(part, SHORTENED_BYTES)
+                if part.strip() not in ('', '.', '..'):
+                    folders.append(part)
         if not folders:
             # i.e. %album for a file without an album
             return ''
@@ -708,9 +761,10 @@ class FileSystem(object):
 
         return folder_name
 
-    def process_checksum(self, _file, allow_duplicate):
+    def process_checksum(self, _file, allow_duplicate, checksum=None):
         db = Db.shared()
-        checksum = db.checksum(_file)
+        if checksum is None:
+            checksum = db.checksum(_file)
 
         # If duplicates are not allowed then we check if we've seen this file
         #  before via checksum. We also check that the file exists at the
@@ -790,13 +844,19 @@ class FileSystem(object):
         if('allowDuplicate' in kwargs):
             allow_duplicate = kwargs['allowDuplicate']
 
+        # What was prepared for the file, only if it did not change since
+        prepared = kwargs.get('prepared')
+        if prepared is not None and not prepared.is_current():
+            prepared = None
+
         metadata = media.get_metadata()
 
         if(not media.is_valid()):
             print('%s is not a valid media file. Skipping...' % _file)
             return
 
-        checksum = self.process_checksum(_file, allow_duplicate)
+        checksum = self.process_checksum(
+            _file, allow_duplicate, prepared.checksum if prepared else None)
         if(checksum is None):
             log.info('Original checksum returned None for %s. Skipping...' %
                      _file)
@@ -841,6 +901,7 @@ class FileSystem(object):
 
         self.create_directory(dest_directory)
 
+        content_checksum = None
         if(move is True):
             # When moving we write the original name to the file itself
             #  since it does not remain at the source.
@@ -863,12 +924,16 @@ class FileSystem(object):
         else:
             # Copy the source as is so it is not modified in any way,
             #  not even its ctime. gh-533
-            self._file_operation('copy', _file, dest_path)
+            content_checksum = self.place_prepared_copy(
+                prepared, media, _file, dest_path)
+            if content_checksum is None:
+                self._file_operation('copy', _file, dest_path)
 
             # Write the metadata to the copy and then set the utime on it
             #  based on metadata.
             if not constants.dry_run:
-                self.write_metadata_to_copy(media, _file, dest_path)
+                if content_checksum is None:
+                    self.write_metadata_to_copy(media, _file, dest_path)
                 self.set_utime_from_metadata(metadata, dest_path)
             else:
                 print(f"[DRY-RUN] Would set utime from metadata for: {dest_path}")
@@ -887,7 +952,8 @@ class FileSystem(object):
         if not constants.dry_run:
             # The metadata written to the file changed its content, its
             #  checksum is used to verify it.
-            content_checksum = db.checksum(dest_path)
+            if content_checksum is None:
+                content_checksum = db.checksum(dest_path)
             if content_checksum != checksum:
                 db.add_hash(content_checksum, dest_path)
         db.update_hash_db(periodically=True)
@@ -940,27 +1006,48 @@ class FileSystem(object):
 
         # The identifier of the photo is only read when there is a video
         #  with the same name.
-        base = os.path.splitext(os.path.basename(photo_path))[0].lower()
-        directory = os.path.dirname(photo_path)
-        candidates = []
-        for entry in self.list_directory(directory).get(base, []):
-            extension = os.path.splitext(entry)[1][1:].lower()
-            if extension in self.live_photo_video_extensions:
-                path = os.path.join(directory, entry)
-                if os.path.isfile(path):
-                    candidates.append(path)
+        candidates = self.get_live_photo_candidates(photo_path)
         if not candidates:
             return None, None
 
         content_identifier = self.get_content_identifier(media)
         if content_identifier is None:
             return None, None
-        for path in sorted(candidates):
-            video = Video(path)
+        for path in candidates:
+            video = self.get_video(path)
             if (video.is_valid() and
                     self.get_content_identifier(video) == content_identifier):
                 return path, video
         return None, None
+
+    def get_live_photo_candidates(self, photo_path):
+        """The videos next to a photo with its name, one of them can be the
+        video of a Live Photo.
+
+        :returns: list of paths, sorted
+        """
+        name, extension = os.path.splitext(os.path.basename(photo_path))
+        if extension[1:].lower() not in Photo.extensions:
+            return []
+        directory = os.path.dirname(photo_path)
+        candidates = []
+        for entry in self.list_directory(directory).get(name.lower(), []):
+            extension = os.path.splitext(entry)[1][1:].lower()
+            if extension in self.live_photo_video_extensions:
+                path = os.path.join(directory, entry)
+                if os.path.isfile(path):
+                    candidates.append(path)
+        return sorted(candidates)
+
+    def get_video(self, path):
+        """The Video object of a file, the one which read its metadata
+        already if it was prepared."""
+        if self.prefetcher is not None:
+            prepared = self.prefetcher.peek(path)
+            if (prepared is not None and prepared.is_current() and
+                    isinstance(prepared.media, Video)):
+                return prepared.media
+        return Video(path)
 
     def find_live_photo_photo(self, video_path):
         """Find the photo of the video of an Apple Live Photo, the reverse
@@ -986,7 +1073,7 @@ class FileSystem(object):
         if not candidates:
             return None
 
-        video = Video(video_path)
+        video = self.get_video(video_path)
         if not video.is_valid():
             return None
         content_identifier = self.get_content_identifier(video)
@@ -1267,6 +1354,42 @@ class FileSystem(object):
                 os.utime(dest_sidecar, (stat.st_atime, stat.st_mtime))
             imported.append(sidecar)
         return imported
+
+    def get_tags_of_copy(self, media, source):
+        """The tags which write_metadata_to_copy() writes to the copy of a
+        file. Nothing is written.
+
+        :returns: tuple of the dict of the tags and whether all changes are
+            in it
+        """
+        copy = media.for_copy(source)
+        copy.batch_writes()
+        complete = media.write_deferred(source, copy)
+        copy.set_original_name(
+            self.recorded_original_name(media.get_metadata(), source))
+        return dict(copy.batched_tags or {}), complete
+
+    def place_prepared_copy(self, prepared, media, source, dest_path):
+        """Move the copy of a file which was written ahead (see
+        elodie.prefetch) to its place, if it is what would be written now.
+
+        :returns: str the checksum of the copy, None if it was not used
+        """
+        if (prepared is None or prepared.copy_path is None or
+                constants.dry_run or prepared.media is not media or
+                # A plugin may have changed the source
+                not prepared.is_current() or
+                self.get_tags_of_copy(media, source) !=
+                (prepared.tags, True)):
+            return None
+        try:
+            self._file_operation('place', prepared.copy_path, dest_path)
+        except OSError as e:
+            # i.e. a folder of the library on another disk
+            log.info('Could not use the prepared copy of %s: %s' % (source, e))
+            return None
+        prepared.copy_path = None
+        return prepared.copy_checksum
 
     def write_metadata_to_copy(self, media, source, dest_path):
         """Write changes to the metadata of the source file which were

@@ -64,6 +64,8 @@ import json
 import warnings
 import logging
 import codecs
+import signal
+import threading
 
 
 try:        # Py3k compatibility
@@ -85,7 +87,7 @@ sentinel = b"{ready}"
 # The block size when reading from exiftool.  The standard value
 # should be fine, though other values might give better performance in
 # some cases.
-block_size = 4096
+block_size = 65536
 
 # constants related to keywords manipulations 
 KW_TAGNAME = "IPTC:Keywords"
@@ -179,6 +181,12 @@ def file_argument(filename):
     return filename
 
 
+def output_argument(filename):
+    """The argument for the file ExifTool writes with -o, where %d, %f, ...
+    are placeholders."""
+    return file_argument(filename).replace(b'%', b'%%')
+
+
 #string helper
 def strip_nl (s):
     return ' '.join(s.splitlines())
@@ -210,21 +218,35 @@ def format_error (result):
         else:
             return 'exiftool finished with error: "%s"' % strip_nl(result) 
 
+def _get_prctl():
+    """prctl() of the C library on Linux, None elsewhere. It is looked up
+    before a process is started: nothing may be imported between fork and
+    exec when there are other threads, they could hold a lock.
+    """
+    if not sys.platform.startswith('linux'):
+        return None
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True).prctl
+    except (ImportError, AttributeError, OSError):
+        return None
+
+
+_prctl = _get_prctl()
+_PR_SET_PDEATHSIG = 1
+
+
 def _exit_with_parent():
     """Run in the exiftool process before it starts, on Linux: it is sent
     SIGINT when elodie exits, also when it is killed (kill -9, out of
     memory). With -stay_open it does not exit at the end of its input, it
     kept running and checked the input 100 times a second. SIGINT lets it
     remove its temporary files like on Ctrl+C.
+
+    Linux sends it when the thread which started the process exits, a
+    process for other threads is started by the main thread.
     """
-    import ctypes
-    import signal
-    PR_SET_PDEATHSIG = 1
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.prctl(PR_SET_PDEATHSIG, signal.SIGINT)
-    except (AttributeError, OSError):
-        pass
+    _prctl(_PR_SET_PDEATHSIG, signal.SIGINT)
 
 
 class ExifToolError(Exception):
@@ -232,10 +254,17 @@ class ExifToolError(Exception):
 
 
 class Singleton(type):
-    """Metaclass to use the singleton [anti-]pattern"""
+    """Metaclass to use the singleton [anti-]pattern
+
+    A thread can have its own instance, see ExifTool.use_in_thread().
+    """
     instance = None
+    of_thread = threading.local()
 
     def __call__(cls, *args, **kwargs):
+        own = getattr(cls.of_thread, 'instance', None)
+        if own is not None:
+            return own
         if cls.instance is None:
             cls.instance = super(Singleton, cls).__call__(*args, **kwargs)
         return cls.instance
@@ -294,6 +323,19 @@ class ExifTool(object, metaclass=Singleton):
             raise TypeError("addedargs not a list of strings")
         
         self.running = False
+        # Set by abort(), it is not started again
+        self.aborted = False
+
+    def another(self):
+        """Another instance with the same options, which runs its own
+        process. It is not started yet."""
+        return type.__call__(type(self), self.executable,
+                             list(self.addedargs))
+
+    def use_in_thread(self):
+        """Let ExifTool() return this instance in the current thread: an
+        instance runs one command at a time."""
+        Singleton.of_thread.instance = self
 
     def start(self):
         """Start an ``exiftool`` process in batch mode for this instance.
@@ -325,8 +367,7 @@ class ExifTool(object, metaclass=Singleton):
                 procargs,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=devnull,
-                preexec_fn=(_exit_with_parent
-                            if sys.platform.startswith('linux') else None))
+                preexec_fn=_exit_with_parent if _prctl else None)
         self.running = True
 
     def terminate(self):
@@ -343,6 +384,24 @@ class ExifTool(object, metaclass=Singleton):
             # It exited already, i.e. Ctrl+C reached it as well
             pass
         self._stop()
+
+    def abort(self):
+        """Stop the process while another thread waits for the result of a
+        command, which raises ExifToolError there. It cannot be used
+        afterwards, terminate() is still needed.
+        """
+        self.aborted = True
+        try:
+            # Not SIGINT, it is ignored while ExifTool starts if elodie runs in
+            #  the background of a script
+            self._process.terminate()
+        except (AttributeError, OSError):
+            pass
+
+    def _restart(self):
+        if self.aborted:
+            raise ExifToolError('ExifTool was stopped')
+        self.start()
 
     def _stop(self):
         """Wait for the exiftool process to exit.
@@ -405,10 +464,10 @@ class ExifTool(object, metaclass=Singleton):
             #  one runs the command which it did not receive
             self._close_pipes()
             self._stop()
-            self.start()
+            self._restart()
             self._process.stdin.write(command)
             self._process.stdin.flush()
-        output = b""
+        output = bytearray()
         fd = self._process.stdout.fileno()
         while not output[-32:].strip().endswith(sentinel):
             block = os.read(fd, block_size)
@@ -419,13 +478,13 @@ class ExifTool(object, metaclass=Singleton):
                 #  been run partly.
                 self._close_pipes()
                 returncode = self._stop()
-                self.start()
+                self._restart()
                 raise ExifToolError(
                     'ExifTool exited with %s while it ran: %s' % (
                         returncode,
                         b' '.join(params).decode('utf-8', 'replace')[:300]))
             output += block
-        return output.strip()[:-len(sentinel)]
+        return bytes(output.strip()[:-len(sentinel)])
 
     def _close_pipes(self):
         for pipe in (self._process.stdin, self._process.stdout):
@@ -461,10 +520,11 @@ class ExifTool(object, metaclass=Singleton):
         # Try utf-8 and fallback to latin.
         # http://stackoverflow.com/a/5552623/1318758
         # https://github.com/jmathai/elodie/issues/127
+        output = self.execute(b"-j", *params)
         try:
-            return json.loads(self.execute(b"-j", *params).decode("utf-8"))
-        except UnicodeDecodeError as e:
-            return json.loads(self.execute(b"-j", *params).decode("latin-1"))
+            return json.loads(output.decode("utf-8"))
+        except UnicodeDecodeError:
+            return json.loads(output.decode("latin-1"))
 
     def get_metadata_batch(self, filenames):
         """Return all meta-data for the given files.
@@ -539,13 +599,16 @@ class ExifTool(object, metaclass=Singleton):
         """
         return self.get_tag_batch(tag, [filename])[0]
 
-    def set_tags_batch(self, tags, filenames):
+    def set_tags_batch(self, tags, filenames, output=None):
         """Writes the values of the specified tags for the given files.
 
         The first argument is a dictionary of tags and values.  The tag names may
         include group names, as usual in the format <group>:<tag>.
 
         The second argument is an iterable of file names.
+
+        With ``output`` the file (only one) is not changed, the result is
+        written to this new file.
 
         The format of the return value is the same as for
         :py:meth:`execute()`.
@@ -565,7 +628,6 @@ class ExifTool(object, metaclass=Singleton):
         if any(tag.endswith('RegionInfo') for tag in tags):
             # Structures are written with their own syntax
             params.append(u'-struct')
-        params_utf8 = []
         for tag, value in tags.items():
             if isinstance(value, (list, tuple)):
                 # A list tag: the empty assignment removes the old items, each
@@ -576,9 +638,13 @@ class ExifTool(object, metaclass=Singleton):
             else:
                 params.append(u'-%s=%s' % (tag, escape_value(value)))
 
-        params_utf8 = [x.encode('utf-8') for x in params]
-        params_utf8.extend(file_argument(f) for f in filenames)
-        return self.execute(*params_utf8)
+        # A name which is not valid UTF-8, i.e. of an old disk, is a value as
+        #  well (the original name)
+        params = [x.encode('utf-8', 'surrogateescape') for x in params]
+        if output is not None:
+            params.extend([b'-o', output_argument(output)])
+        params.extend(file_argument(f) for f in filenames)
+        return self.execute(*params)
 
     def set_tags(self, tags, filename):
         """Writes the values of the specified tags for the given file.

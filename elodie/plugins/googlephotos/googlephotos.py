@@ -21,6 +21,7 @@ Upload code adapted from https://github.com/eshmu/gphotos-upload
 """
 
 import json
+import os
 
 from os.path import basename, isfile
 
@@ -109,7 +110,13 @@ class GooglePhotos(PluginBase):
                 }
 
                 # Store the returned authentication tokens to the auth_file.
-                with open(self.auth_file, 'w') as f:
+                #  They give access to the account, only the user can read
+                #  the file.
+                handle = os.open(
+                    self.auth_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                    0o600)
+                with os.fdopen(handle, 'w') as f:
+                    os.chmod(self.auth_file, 0o600)
                     f.write(json.dumps(cred_dict))
             except Exception:
                 return

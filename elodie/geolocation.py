@@ -1,5 +1,7 @@
 """Look up geolocation information for media objects."""
 
+import json
+import logging
 from os import path
 
 import requests
@@ -30,13 +32,50 @@ __TIMEOUT__ = 30
 __RETRIES__ = 3
 __RETRY_BACKOFF__ = 1
 
+#: The abbreviations people write behind a city
+__US_STATES__ = {
+    'AL': 'Alabama', 'AK': 'Alaska', 'AZ': 'Arizona', 'AR': 'Arkansas',
+    'CA': 'California', 'CO': 'Colorado', 'CT': 'Connecticut',
+    'DE': 'Delaware', 'DC': 'District of Columbia', 'FL': 'Florida',
+    'GA': 'Georgia', 'HI': 'Hawaii', 'ID': 'Idaho', 'IL': 'Illinois',
+    'IN': 'Indiana', 'IA': 'Iowa', 'KS': 'Kansas', 'KY': 'Kentucky',
+    'LA': 'Louisiana', 'ME': 'Maine', 'MD': 'Maryland',
+    'MA': 'Massachusetts', 'MI': 'Michigan', 'MN': 'Minnesota',
+    'MS': 'Mississippi', 'MO': 'Missouri', 'MT': 'Montana',
+    'NE': 'Nebraska', 'NV': 'Nevada', 'NH': 'New Hampshire',
+    'NJ': 'New Jersey', 'NM': 'New Mexico', 'NY': 'New York',
+    'NC': 'North Carolina', 'ND': 'North Dakota', 'OH': 'Ohio',
+    'OK': 'Oklahoma', 'OR': 'Oregon', 'PA': 'Pennsylvania',
+    'RI': 'Rhode Island', 'SC': 'South Carolina', 'SD': 'South Dakota',
+    'TN': 'Tennessee', 'TX': 'Texas', 'UT': 'Utah', 'VT': 'Vermont',
+    'VA': 'Virginia', 'WA': 'Washington', 'WV': 'West Virginia',
+    'WI': 'Wisconsin', 'WY': 'Wyoming',
+}
+
+#: Meters around a location in the database which have its name.
+__PLACE_RADIUS__ = 3000
+
 #: Parts of a place name from the most to the least specific.
 __PLACE_NAME_PARTS__ = ('city', 'town', 'state', 'country')
 
 
 def coordinates_by_name(name):
-    # Try to get cached location first
+    """The coordinates of a place. They are looked up once per run and not
+    for each file, a request to MapQuest costs money.
+
+    :returns: dict or None
+    """
     db = Db.shared()
+    found = db.coordinates_of_names.get(name)
+    if found is None:
+        found = _coordinates_by_name(name, db)
+        if found is not None:
+            db.coordinates_of_names[name] = found
+    return dict(found) if found is not None else None
+
+
+def _coordinates_by_name(name, db):
+    # Try to get cached location first
     cached_coordinates = db.get_location_coordinates(name)
     if(cached_coordinates is not None):
         return {
@@ -140,20 +179,49 @@ def exiftool_coordinates_by_name(name):
     if not is_exiftool_available():
         return None
     
-    try:
-        et = ExifTool()
-        result = et.execute_json(b"-api", f"geolocation={name}".encode('utf-8'))
-        if result and len(result) > 0 and 'ExifTool:GeolocationPosition' in result[0]:
-            position = result[0]['ExifTool:GeolocationPosition']
+    names = [name]
+    # ExifTool knows Nevada but not NV. A name which is found as it is comes
+    #  first, i.e. the CA of "Toronto, CA" is Canada.
+    city, separator, region = name.rpartition(',')
+    if separator and region.strip().upper() in __US_STATES__:
+        # New York is called New York City
+        names += ['{},{},United States'.format(
+            candidate, __US_STATES__[region.strip().upper()])
+            for candidate in (city, city + ' City')]
+    for candidate in names:
+        place = _exiftool_geolocation(candidate)
+        if place is not None:
             # Position format is "lat lon"
-            lat, lon = position.split()
-            return {
-                'latitude': float(lat),
-                'longitude': float(lon)
-            }
+            lat, lon = place['ExifTool:GeolocationPosition'].split()
+            return {'latitude': float(lat), 'longitude': float(lon)}
+
+    # -m is needed to get the largest of the cities with the name. It is not
+    #  used, the position is written to the files.
+    place = _exiftool_geolocation(name, b'-m')
+    if place is not None:
+        log.error('There is more than one %s, add the region or country, '
+                  'i.e. "%s, %s, %s"' % (
+                      name, place.get('ExifTool:GeolocationCity'),
+                      place.get('ExifTool:GeolocationRegion'),
+                      place.get('ExifTool:GeolocationCountry')))
+    return None
+
+
+def _exiftool_geolocation(name, *options):
+    """What ExifTool knows about the city with a name.
+
+    :returns: dict or None if there is none, or more than one
+    """
+    try:
+        output = ExifTool().execute(
+            b'-j', *options, b'-api', f'geolocation={name}'.encode('utf-8'))
+        # Nothing is printed if it is not found
+        result = json.loads(output) if output.strip() else []
     except Exception as e:
         log.error(f"ExifTool geolocation lookup failed: {e}")
-    
+        return None
+    if result and 'ExifTool:GeolocationPosition' in result[0]:
+        return result[0]
     return None
 
 
@@ -251,7 +319,7 @@ def place_name(lat, lon):
     # Try to get cached location first
     db = Db.shared()
     # 3km distace radious for a match
-    cached_place_name = db.get_location_name(lat, lon, 3000)
+    cached_place_name = db.get_location_name(lat, lon, __PLACE_RADIUS__)
     # We check that it's a dict to coerce an upgrade of the location
     #  db from a string location to a dictionary. See gh-160.
     if(isinstance(cached_place_name, dict)):
@@ -275,7 +343,9 @@ def place_name(lat, lon):
                     lookup_place_name[loc] = address[loc]
     else:
         # Use ExifTool as alternative when MapQuest key is not configured
-        exiftool_result = exiftool_place_name(lat, lon)
+        exiftool_result = db.places_ahead.pop((lat, lon), None)
+        if exiftool_result is None:
+            exiftool_result = exiftool_place_name(lat, lon)
         if exiftool_result is not None:
             lookup_place_name = exiftool_result
 
@@ -289,6 +359,20 @@ def place_name(lat, lon):
         lookup_place_name = lookup_place_name_default
 
     return lookup_place_name
+
+
+def look_up_ahead(lat, lon):
+    """Look up the name of a place which place_name() will need, in a thread
+    which prepares files. Only with ExifTool, requests to MapQuest cost money.
+    """
+    if lat is None or lon is None or get_key() is not None:
+        return
+    lat, lon = float(lat), float(lon)
+    db = Db.shared()
+    if db.get_location_name(lat, lon, __PLACE_RADIUS__) is None:
+        found = exiftool_place_name(lat, lon)
+        if found is not None:
+            db.places_ahead[(lat, lon)] = found
 
 
 def normalize_place_name(place):
@@ -307,6 +391,29 @@ def normalize_place_name(place):
     if 'default' not in place:
         return {}
     return place
+
+
+def _without_key(message):
+    """Remove the MapQuest key from a message, i.e. of an error which contains
+    the URL: messages end up in log files and bug reports."""
+    message = str(message)
+    key = get_key()
+    if key:
+        for secret in (key, urllib.parse.quote_plus(key)):
+            message = message.replace(secret, '***')
+    return message
+
+
+class _KeyFilter(logging.Filter):
+    """urllib3 logs the URL with the key when it repeats a request."""
+
+    def filter(self, record):
+        record.msg, record.args = _without_key(record.getMessage()), ()
+        return True
+
+
+for _logger in ('urllib3.connectionpool', 'urllib3.util.retry'):
+    logging.getLogger(_logger).addFilter(_KeyFilter())
 
 
 def lookup(**kwargs):
@@ -343,21 +450,22 @@ def lookup(**kwargs):
                     urllib.parse.urlencode(params)
               )
         # log the MapQuest url gh-446
-        log.info('MapQuest url: %s' % (url))
+        log.info('MapQuest url: %s' % _without_key(url))
         r = _get(url, headers)
     except requests.exceptions.RequestException as e:
-        log.error('MapQuest lookup failed: %s' % e)
+        log.error('MapQuest lookup failed: %s' % _without_key(e))
         return None
 
     if r.status_code != 200:
         log.error('MapQuest lookup failed: HTTP %d %s' % (
-            r.status_code, r.text[:200]))
+            r.status_code, _without_key(r.text)[:200]))
         return None
 
     try:
         return parse_result(r.json())
     except ValueError as e:
-        log.error('MapQuest lookup failed: %s %s' % (e, r.text[:200]))
+        log.error('MapQuest lookup failed: %s %s' % (
+            e, _without_key(r.text)[:200]))
         return None
 
 

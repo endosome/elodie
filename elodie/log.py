@@ -4,11 +4,36 @@ General file system methods.
 .. moduleauthor:: Jaisen Mathai <jaisen@jmathai.com>
 """
 
+import contextlib
 import sys
+import threading
 
 from json import dumps
 
 from elodie import constants
+
+_captured = threading.local()
+
+
+@contextlib.contextmanager
+def capture():
+    """Keep the messages of the current thread instead of printing them, i.e.
+    the ones about a file which is read ahead, see replay().
+
+    :returns: list of the messages
+    """
+    _captured.messages = messages = []
+    try:
+        yield messages
+    finally:
+        _captured.messages = None
+
+
+def replay(messages):
+    """Print messages which were captured."""
+    for message, to_stderr in messages:
+        _print(message, file=sys.stderr if to_stderr else None)
+
 
 def all(message):
     _print(message)
@@ -58,6 +83,10 @@ def _print_debug(string):
 
 def _print(s, file=None):
     s = str(s)
+    messages = getattr(_captured, 'messages', None)
+    if messages is not None:
+        messages.append((s, file is not None))
+        return
     try:
         print(s, file=file)
     except UnicodeEncodeError:

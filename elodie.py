@@ -23,6 +23,7 @@ from elodie import constants
 from elodie import folder_albums
 from elodie import geolocation
 from elodie import log
+from elodie import workers
 from elodie.compatability import _decode
 from elodie.config import load_config
 from elodie.filesystem import FileSystem
@@ -37,6 +38,7 @@ from elodie.repair import is_unwritable, repair
 from elodie.plugins.plugins import Plugins
 from elodie.result import Result
 from elodie.external.pyexiftool import ExifTool, has_line_break
+from elodie.prefetch import Prefetcher
 from elodie.dependencies import get_exiftool
 
 FILESYSTEM = FileSystem()
@@ -51,6 +53,16 @@ def with_database_lock(command):
         with Db.lock():
             return command(*args, **kwargs)
     return locked
+
+
+def _set_workers(context, parameter, value):
+    workers.workers = value
+
+
+workers_option = click.option(
+    '--workers', type=click.IntRange(min=0), callback=_set_workers,
+    expose_value=False,
+    help='Read this many files at the same time. The default is the one of config.ini or up to %d, try 1 on a hard disk, 0 reads one file after the other.' % workers.DEFAULT_WORKERS)
 
 
 TIME_FORMATS = ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d')
@@ -72,7 +84,8 @@ def apply_auto_albums(media, path, config):
     :returns: the plan (merged albums or None, marker), None if the file
         needs nothing
     """
-    if config is None:
+    if config is None or not isinstance(media, Media):
+        # A text file has none of the metadata of the rules
         return None
     plan = auto_albums.plan(media.get_exiftool_attributes() or {}, config, path)
     if plan is None:
@@ -81,6 +94,42 @@ def apply_auto_albums(media, path, config):
         log.error('Failed to set the automatic album of %s' % path)
         return None
     return plan
+
+
+def prepare_media(_file, album_from_folder=False, location=None, time=None,
+                  media=None):
+    """The media object of a file to import, with the changes to its metadata.
+
+    Nothing is written, and it does not depend on the other files: it is also
+    called by the threads which prepare the next files (elodie.prefetch).
+
+    :returns: Media or None if the file cannot be imported
+    """
+    if media is None:
+        media = Media.get_class_by_file(_file, get_all_subclasses())
+    if not media:
+        log.warn('Not a supported file (%s)' % _file)
+        log.all('{"source":"%s", "error_msg":"Not a supported file"}' % _file)
+        return None
+    if not can_be_given_to_exiftool(media, _file):
+        return None
+
+    # Changes to the metadata are written to the copy of the file and not
+    #  to the source which should not be modified. gh-533
+    media.defer_writes()
+
+    if album_from_folder:
+        media.set_album_from_folder()
+
+    # The rules of [AutoAlbums] add their album to the albums of the file
+    apply_auto_albums(media, _file, get_auto_albums_config())
+
+    # Apply location and time updates if provided
+    if location and not update_location(media, _file, location):
+        return None
+    if time and not update_time(media, _file, time):
+        return None
+    return media
 
 
 def can_be_given_to_exiftool(media, path):
@@ -103,10 +152,25 @@ def import_file(_file, destination, album_from_folder, trash,
     :param media: Media object of the file which read its metadata already,
         i.e. the video of a Live Photo.
     """
+    _file = _decode(_file)
+    prepared = None
+    if FILESYSTEM.prefetcher is not None:
+        prepared = FILESYSTEM.prefetcher.take(_file)
+    try:
+        return _import_file(
+            _file, destination, album_from_folder, trash, allow_duplicates,
+            location, time, dest_path, media, prepared)
+    finally:
+        if prepared is not None:
+            prepared.discard()
+
+
+def _import_file(_file, destination, album_from_folder, trash,
+                 allow_duplicates, location, time, dest_path, media,
+                 prepared):
     FILESYSTEM.skipped_as_duplicate = False
     FILESYSTEM.imported_sidecars = []
 
-    _file = _decode(_file)
     destination = _decode(destination)
 
     if not os.path.exists(_file):
@@ -121,31 +185,19 @@ def import_file(_file, destination, album_from_folder, trash,
             _file, destination))
         return
 
-
-    if media is None:
-        media = Media.get_class_by_file(_file, get_all_subclasses())
-    if not media:
-        log.warn('Not a supported file (%s)' % _file)
-        log.all('{"source":"%s", "error_msg":"Not a supported file"}' % _file)
-        return
-    if not can_be_given_to_exiftool(media, _file):
-        return
-
-    # Changes to the metadata are written to the copy of the file and not
-    #  to the source which should not be modified. gh-533
-    media.defer_writes()
-
-    if album_from_folder:
-        media.set_album_from_folder()
-
-    # The rules of [AutoAlbums] add their album to the albums of the file
-    apply_auto_albums(media, _file, get_auto_albums_config())
-
-    # Apply location and time updates if provided
-    if location and not update_location(media, _file, location):
-        return
-    if time and not update_time(media, _file, time):
-        return
+    if (prepared is not None and media in (None, prepared.media) and
+            prepared.is_current()):
+        media = prepared.media
+        log.replay(prepared.messages)
+    else:
+        if prepared is not None and media is prepared.media:
+            # The file changed since it was read
+            media = None
+        prepared = None
+        media = prepare_media(
+            _file, album_from_folder, location, time, media)
+        if media is None:
+            return
 
     # The video of a Live Photo is imported with its photo, it is looked
     #  for before the photo can be moved to the trash. gh-474
@@ -158,7 +210,7 @@ def import_file(_file, destination, album_from_folder, trash,
 
     dest_path = FILESYSTEM.process_file(
         _file, destination, media, allowDuplicate=allow_duplicates,
-        move=False, dest_path=dest_path)
+        move=False, dest_path=dest_path, prepared=prepared)
     if dest_path:
         log.all('%s -> %s' % (_file, dest_path))
     skipped_as_duplicate = FILESYSTEM.skipped_as_duplicate
@@ -355,6 +407,26 @@ def is_in_directory(path, directory):
         return False
 
 
+def not_in_directory(files, directory):
+    """The files which are not inside directory, like is_in_directory() but
+    the folder of the files is only looked up once.
+
+    :returns: generator
+    """
+    inside = {}
+    for path in files:
+        if os.path.islink(path):
+            # It can be anywhere else
+            if not is_in_directory(path, directory):
+                yield path
+            continue
+        folder = os.path.dirname(path)
+        if folder not in inside:
+            inside[folder] = is_in_directory(path, directory)
+        if not inside[folder]:
+            yield path
+
+
 def report_exception(_file, exception):
     """Report an unexpected error for one file so the others can still
     be processed. The traceback is shown with --debug.
@@ -454,6 +526,7 @@ def _batch(debug, dry_run):
               help='Regular expression for directories or files to exclude.')
 @click.option('--report', type=click.Path(dir_okay=False),
               help='Write the paths of the files imported now (not duplicates) to this file, one per line.')
+@workers_option
 @click.argument('paths', nargs=-1, type=click.Path())
 @with_database_lock
 def _import(destination, source, file, album_from_folder, trash, allow_duplicates, location, time, debug, dry_run, exclude_regex, report, paths):
@@ -488,10 +561,9 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
         if os.path.isdir(path):
             # Files which are in the library already, i.e. when the source
             #  contains the destination, are skipped.
-            files.update(
-                f for f in FILESYSTEM.get_all_files(
-                    path, None, exclude_regex_list)
-                if not is_in_directory(f, destination))
+            files.update(not_in_directory(
+                FILESYSTEM.get_all_files(path, None, exclude_regex_list),
+                destination))
         else:
             if not FILESYSTEM.should_exclude(path, exclude_regex_list, True):
                 files.add(path)
@@ -503,31 +575,40 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
     #  photo. gh-474
     imported = []
     reset_live_photo_videos()
-    for current_file in sort_photos_first(files):
-        if os.path.abspath(current_file) in FILESYSTEM.live_photo_videos:
-            # Imported with its photo, reported then
-            continue
-        try:
-            dest_path = import_file(current_file, destination,
-                                    album_from_folder, trash,
-                                    allow_duplicates, location, time)
-        except Exception as e:
-            report_exception(current_file, e)
-            dest_path = None
-            FILESYSTEM.skipped_as_duplicate = False
-        if dest_path:
-            status = True
-            imported.append(dest_path)
-        elif FILESYSTEM.skipped_as_duplicate:
-            status = None  # duplicate, it is in the library already
-        else:
-            status = False  # error
-        result.append((current_file, status))
-        has_errors = has_errors or status is False
-        has_errors = report_live_photo_videos(result) or has_errors
+    files = sort_photos_first(files)
+    with Prefetcher(
+            files,
+            lambda path: prepare_media(
+                path, album_from_folder, location, time),
+            FILESYSTEM, destination, allow_duplicates) as prefetcher:
+        for position, current_file in enumerate(files):
+            if os.path.abspath(current_file) in FILESYSTEM.live_photo_videos:
+                # Imported with its photo, reported then
+                continue
+            prefetcher.advance(position)
+            try:
+                dest_path = import_file(current_file, destination,
+                                        album_from_folder, trash,
+                                        allow_duplicates, location, time)
+            except Exception as e:
+                report_exception(current_file, e)
+                dest_path = None
+                FILESYSTEM.skipped_as_duplicate = False
+            prefetcher.finish(current_file)
+            if dest_path:
+                status = True
+                imported.append(dest_path)
+            elif FILESYSTEM.skipped_as_duplicate:
+                status = None  # duplicate, it is in the library already
+            else:
+                status = False  # error
+            result.append((current_file, status))
+            has_errors = has_errors or status is False
+            has_errors = report_live_photo_videos(result) or has_errors
 
     if report and not dry_run:
-        with open(report, 'w') as handle:
+        with open(report, 'w', encoding='utf-8',
+                  errors='surrogateescape') as handle:
             for path in imported:
                 handle.write(path + '\n')
 
@@ -545,6 +626,7 @@ def _import(destination, source, file, album_from_folder, trash, allow_duplicate
               required=True, help='Source of your photo library.')
 @click.option('--debug', default=False, is_flag=True,
               help='Show more verbose debug output.')
+@workers_option
 @with_database_lock
 def _generate_db(source, debug):
     """Regenerate the hash.json database which contains all of the sha256 signatures of media files. The hash.json file is located at ~/.elodie/.
@@ -563,19 +645,36 @@ def _generate_db(source, debug):
     # It replaces the hash db when all files were read, an interrupted run
     #  keeps the previous one
     hash_db = {}
-    for current_file in FILESYSTEM.get_all_files(source):
-        result.append((current_file, True))
-        hash_db[db.checksum(current_file)] = current_file
+    unreadable = []
+    for current_file, checksum, error in db.checksums(
+            FILESYSTEM.get_all_files(source)):
+        result.append((current_file, error is None))
+        if error is not None:
+            log.error('Could not read %s: %s' % (current_file, error))
+            unreadable.append(current_file)
+            continue
+        hash_db[checksum] = current_file
         log.progress()
+
+    if unreadable:
+        # Keep what is known about them, they would be imported again
+        paths = _checksums_by_path(db)
+        for path in unreadable:
+            for checksum in paths.get(os.path.abspath(path), ()):
+                hash_db.setdefault(checksum, path)
 
     db.replace_hash_db(hash_db)
     db.update_hash_db()
     log.progress('', True)
     result.write()
 
+    if unreadable:
+        sys.exit(1)
+
 @click.command('verify')
 @click.option('--debug', default=False, is_flag=True,
               help='Show more verbose debug output.')
+@workers_option
 def _verify(debug):
     """Verify that the files in the library were not changed or damaged
     since they were imported (bit rot).
@@ -590,14 +689,11 @@ def _verify(debug):
     for checksum, file_path in db.all():
         checksums.setdefault(file_path, set()).add(checksum)
 
-    for file_path, file_checksums in checksums.items():
-        if not os.path.isfile(file_path):
-            result.append((file_path, False))
-            log.progress('x')
-            continue
-
-        actual_checksum = db.checksum(file_path)
-        if actual_checksum in file_checksums:
+    # A file which is missing or cannot be read has an error as well
+    for file_path, actual_checksum, error in db.checksums(checksums):
+        if error is not None and os.path.exists(file_path):
+            log.error('Could not read %s: %s' % (file_path, error))
+        if actual_checksum in checksums[file_path]:
             result.append((file_path, True))
             log.progress()
         else:
@@ -1003,17 +1099,20 @@ def _folder_albums_scan(inventory, known, source):
     db = Db.shared()
     found = skipped = errors = 0
     with open(inventory, 'a', encoding='utf-8') as handle:
+        def key_of(path):
+            folder, name = os.path.split(os.path.relpath(path, source))
+            return folder.replace(os.sep, '/'), name
+
+        paths = []
         for path in sorted(FILESYSTEM.get_all_files(source, None)):
-            relative = os.path.relpath(path, source)
-            folder, name = os.path.split(relative)
-            folder = folder.replace(os.sep, '/')
-            if (folder, name) in done:
+            if key_of(path) in done:
                 skipped += 1
-                continue
-            try:
-                checksum = db.checksum(path)
-            except OSError as e:
-                log.error('Could not read %s: %s' % (path, e))
+            else:
+                paths.append(path)
+        for path, checksum, error in db.checksums(paths):
+            folder, name = key_of(path)
+            if error is not None:
+                log.error('Could not read %s: %s' % (path, error))
                 errors += 1
                 continue
             folder_albums.write_record(handle, folder, name, [checksum])
@@ -1347,6 +1446,14 @@ def stop_on_sigterm():
             signal.signal(signum, _terminate)
 
 
+def print_all_names():
+    """Print ? for a character the terminal cannot show or a name which is no
+    valid text, i.e. from an old disk. An import stopped with an error."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(errors='replace')
+
+
 @click.group()
 def main():
     pass
@@ -1364,6 +1471,7 @@ main.add_command(_batch)
 
 if __name__ == '__main__':
     stop_on_sigterm()
+    print_all_names()
     #Initialize ExifTool Subprocess
     exiftool_addedargs = [
        u'-config',
